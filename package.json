@@ -1,6 +1,6 @@
 {
   "name": "code-verifier",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Static Application Security Testing (SAST) and Abstract Interpretation engine for React, React Native, Expo, and TypeScript",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
