@@ -3,12 +3,84 @@ import * as fs from "fs";
 import * as path from "path";
 import * as readline from "readline";
 import { CodeVerifier } from "./engine";
+import { loadConfig, isExcluded, VerifierConfig } from "./config";
+import { ProjectSummaryIndex } from "./abstract-interpreter/project-summaries";
+import { ProjectUiIndex } from "./project-ui-index";
+import { SemanticAnalysisIndex } from "./semantic-analysis";
 import { LLMFormatter } from "./formatter/llm-formatter";
-import { generateTestsForFile } from "./test-gen/generator";
+import { generateTestsForFile, findProjectRoot } from "./test-gen/generator";
 import { getTestContextForFile } from "./test-gen/test-context";
 import { TestFramework } from "./test-gen/types";
 import { createSession, loadSession, updateSession } from "./tdr/session-manager";
 import { verifyFix } from "./tdr/fix-verifier";
+
+interface WorkspaceContextCache {
+  projectRoot: string;
+  builtAt: number;
+  targetMtimeMs: Map<string, number>;
+  config: VerifierConfig;
+  projectSummaryIndex: ProjectSummaryIndex;
+  projectUiIndex: ProjectUiIndex;
+  semanticAnalysisIndex: SemanticAnalysisIndex;
+}
+
+const WORKSPACE_CACHE_TTL_MS = 30_000;
+const MAX_WORKSPACE_FILES = 2500;
+const WORKSPACE_SKIP_DIRS = new Set([
+  "node_modules",
+  "dist",
+  "build",
+  ".git",
+  ".expo",
+  ".next",
+  "coverage",
+  "android",
+  "ios",
+]);
+const WORKSPACE_SOURCE_EXTS = new Set([
+  ".ts",
+  ".tsx",
+  ".js",
+  ".jsx",
+  ".mjs",
+  ".cjs",
+]);
+
+function collectWorkspaceFiles(
+  projectRoot: string,
+  exclude: string[],
+): string[] {
+  const out: string[] = [];
+  const walk = (dir: string): void => {
+    if (out.length >= MAX_WORKSPACE_FILES) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (out.length >= MAX_WORKSPACE_FILES) return;
+      if (entry.isDirectory()) {
+        if (WORKSPACE_SKIP_DIRS.has(entry.name)) continue;
+        const full = path.join(dir, entry.name);
+        const rel = path.relative(projectRoot, full);
+        if (isExcluded(full, exclude) || isExcluded(rel, exclude)) continue;
+        walk(full);
+      } else if (entry.isFile()) {
+        const ext = path.extname(entry.name);
+        if (!WORKSPACE_SOURCE_EXTS.has(ext) || entry.name.endsWith(".d.ts"))
+          continue;
+        const full = path.join(dir, entry.name);
+        const rel = path.relative(projectRoot, full);
+        if (isExcluded(full, exclude) || isExcluded(rel, exclude)) continue;
+        out.push(full);
+      }
+    }
+  };
+  walk(projectRoot);
+  return out;
+}
 
 /**
  * Lightweight JSON-RPC Model Context Protocol (MCP) Server
@@ -19,12 +91,112 @@ import { verifyFix } from "./tdr/fix-verifier";
 export class MCPServer {
   private verifier = new CodeVerifier();
   private experimentalEnabled: boolean;
+  private workspaceCache = new Map<string, WorkspaceContextCache>();
 
   constructor(experimental?: boolean) {
     this.experimentalEnabled =
       experimental ??
       (process.argv.includes("--experimental") ||
         process.env.CODE_VERIFIER_EXPERIMENTAL === "1");
+  }
+
+  private getWorkspaceContext(filePath?: string): {
+    cache?: WorkspaceContextCache;
+    resolvedPath?: string;
+    codeMatchesDisk: boolean;
+  } {
+    if (!filePath || !path.isAbsolute(filePath)) {
+      return { codeMatchesDisk: false };
+    }
+    const resolvedPath = path.resolve(filePath);
+    const searchDir = fs.existsSync(resolvedPath)
+      ? path.dirname(resolvedPath)
+      : path.dirname(resolvedPath);
+    if (!fs.existsSync(searchDir)) {
+      return { resolvedPath, codeMatchesDisk: false };
+    }
+    const projectRoot = findProjectRoot(searchDir);
+    const hasMarker =
+      fs.existsSync(path.join(projectRoot, "package.json")) ||
+      fs.existsSync(path.join(projectRoot, "tsconfig.json")) ||
+      fs.existsSync(path.join(projectRoot, ".codeverifier.json"));
+    if (!hasMarker) {
+      return { resolvedPath, codeMatchesDisk: false };
+    }
+
+    let currentMtime = 0;
+    try {
+      currentMtime = fs.statSync(resolvedPath).mtimeMs;
+    } catch {
+      currentMtime = 0;
+    }
+
+    const now = Date.now();
+    let entry = this.workspaceCache.get(projectRoot);
+    const cachedMtime = entry?.targetMtimeMs.get(resolvedPath);
+    const isStale =
+      !entry ||
+      now - entry.builtAt > WORKSPACE_CACHE_TTL_MS ||
+      (currentMtime > 0 && cachedMtime !== currentMtime);
+
+    if (isStale) {
+      const { config } = loadConfig(projectRoot);
+      const files = collectWorkspaceFiles(projectRoot, config.exclude);
+      if (fs.existsSync(resolvedPath) && !files.includes(resolvedPath)) {
+        files.push(resolvedPath);
+      }
+      const mtimeMap = new Map<string, number>();
+      if (currentMtime > 0) mtimeMap.set(resolvedPath, currentMtime);
+      entry = {
+        projectRoot,
+        builtAt: now,
+        targetMtimeMs: mtimeMap,
+        config,
+        projectSummaryIndex: ProjectSummaryIndex.fromFiles(files),
+        projectUiIndex: ProjectUiIndex.fromFiles(files),
+        semanticAnalysisIndex: SemanticAnalysisIndex.fromFiles(
+          files,
+          projectRoot,
+        ),
+      };
+      this.workspaceCache.set(projectRoot, entry);
+    }
+
+    return {
+      cache: entry,
+      resolvedPath,
+      codeMatchesDisk: currentMtime > 0,
+    };
+  }
+
+  private buildVerifierForCall(
+    filePath: string | undefined,
+    code: string,
+  ): CodeVerifier {
+    const { cache, resolvedPath, codeMatchesDisk } =
+      this.getWorkspaceContext(filePath);
+    if (!cache) return this.verifier;
+
+    let semanticIndex: SemanticAnalysisIndex | undefined;
+    if (codeMatchesDisk && resolvedPath) {
+      try {
+        if (fs.readFileSync(resolvedPath, "utf8") === code) {
+          semanticIndex = cache.semanticAnalysisIndex;
+        }
+      } catch {
+        semanticIndex = undefined;
+      }
+    }
+
+    return new CodeVerifier({
+      projectRoot: cache.projectRoot,
+      disabledRules: cache.config.disable,
+      severityOverrides: cache.config.severities,
+      failOn: cache.config.failOn,
+      projectSummaryIndex: cache.projectSummaryIndex,
+      projectUiIndex: cache.projectUiIndex,
+      semanticAnalysisIndex: semanticIndex,
+    });
   }
 
   public start(): void {
@@ -226,7 +398,8 @@ export class MCPServer {
         const format = args.format || "llm";
 
         try {
-          const result = await this.verifier.verifyCode(code, filePath);
+          const verifier = this.buildVerifierForCall(args.filePath, code);
+          const result = await verifier.verifyCode(code, filePath);
           const outputText =
             format === "json"
               ? LLMFormatter.formatJSON(result)
@@ -301,7 +474,26 @@ export class MCPServer {
         const code = args.code;
 
         try {
-          const report = await getTestContextForFile(filePath, code);
+          const { cache, resolvedPath } = this.getWorkspaceContext(filePath);
+          const diskCode =
+            code !== undefined
+              ? code
+              : resolvedPath && fs.existsSync(resolvedPath)
+                ? fs.readFileSync(resolvedPath, "utf-8")
+                : "";
+          const report = await getTestContextForFile(
+            filePath,
+            code,
+            cache
+              ? {
+                  verifier: this.buildVerifierForCall(filePath, diskCode),
+                  projectSummaryIndex: cache.projectSummaryIndex,
+                  projectUiIndex: cache.projectUiIndex,
+                  disabledRules: cache.config.disable,
+                  severityOverrides: cache.config.severities,
+                }
+              : undefined,
+          );
           this.sendResponse(id, {
             content: [
               {

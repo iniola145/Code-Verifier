@@ -1,25 +1,72 @@
+import * as fs from "fs";
 import * as path from "path";
 import ts from "typescript";
-import { Diagnostic } from "./types/verifier";
+import { Diagnostic, NullabilityValue } from "./types/verifier";
+
+function loadCompilerOptions(
+  roots: string[],
+  projectRoot?: string,
+): ts.CompilerOptions {
+  const defaults: ts.CompilerOptions = {
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.CommonJS,
+    moduleResolution: ts.ModuleResolutionKind.Node10,
+    jsx: ts.JsxEmit.Preserve,
+    allowJs: true,
+    checkJs: true,
+    strictNullChecks: true,
+    noEmit: true,
+    skipLibCheck: true,
+  };
+  const searchFrom = projectRoot
+    ? path.resolve(projectRoot)
+    : roots[0]
+      ? path.dirname(path.resolve(roots[0]))
+      : process.cwd();
+  const configPath =
+    ts.findConfigFile(searchFrom, fs.existsSync, "tsconfig.json") ||
+    ts.findConfigFile(searchFrom, fs.existsSync, "jsconfig.json");
+  if (!configPath) return defaults;
+  try {
+    const read = ts.readConfigFile(configPath, ts.sys.readFile);
+    if (read.error || !read.config) return defaults;
+    const parsed = ts.parseJsonConfigFileContent(
+      read.config,
+      ts.sys,
+      path.dirname(configPath),
+      undefined,
+      configPath,
+    );
+    return {
+      ...defaults,
+      ...parsed.options,
+      allowJs: true,
+      checkJs: true,
+      strictNullChecks: true,
+      noEmit: true,
+      skipLibCheck: true,
+    };
+  } catch {
+    return defaults;
+  }
+}
 
 /** Project-wide TypeScript checker used for rules that cannot be soundly inferred from syntax alone. */
 export class SemanticAnalysisIndex {
   private readonly program: ts.Program;
   private readonly checker: ts.TypeChecker;
+  private readonly nullabilityCache = new Map<
+    string,
+    Map<string, NullabilityValue>
+  >();
 
-  static fromFiles(files: string[]): SemanticAnalysisIndex {
+  static fromFiles(
+    files: string[],
+    projectRoot?: string,
+  ): SemanticAnalysisIndex {
     const roots = files.filter((file) => /\.[cm]?[jt]sx?$/.test(file));
-    const program = ts.createProgram(roots, {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      moduleResolution: ts.ModuleResolutionKind.Node10,
-      jsx: ts.JsxEmit.Preserve,
-      allowJs: true,
-      checkJs: false,
-      strictNullChecks: true,
-      noEmit: true,
-      skipLibCheck: true,
-    });
+    const options = loadCompilerOptions(roots, projectRoot);
+    const program = ts.createProgram(roots, options);
     return new SemanticAnalysisIndex(program);
   }
 
@@ -28,14 +75,74 @@ export class SemanticAnalysisIndex {
     this.checker = program.getTypeChecker();
   }
 
+  /**
+   * Returns conservative inferred nullability (`Null | Undefined | Nullable`)
+   * for variable declarations and function parameters in `filePath` whose
+   * TypeScript-resolved type is a strict nullish union without `any`/`unknown`.
+   * Keyed by `${name}:${line}:${column}` (1-based line, 0-based column).
+   */
+  inferredNullabilityForFile(filePath: string): Map<string, NullabilityValue> {
+    const resolved = path.resolve(filePath);
+    const cached = this.nullabilityCache.get(resolved);
+    if (cached) return cached;
+    const map = new Map<string, NullabilityValue>();
+    this.nullabilityCache.set(resolved, map);
+
+    const source = this.program.getSourceFile(resolved);
+    if (!source || source.isDeclarationFile) return map;
+
+    const visit = (node: ts.Node): void => {
+      if (
+        (ts.isVariableDeclaration(node) || ts.isParameter(node)) &&
+        ts.isIdentifier(node.name)
+      ) {
+        const nul = this.classifyNullability(node.name);
+        if (nul) {
+          const pos = source.getLineAndCharacterOfPosition(
+            node.name.getStart(source),
+          );
+          map.set(`${node.name.text}:${pos.line + 1}:${pos.character}`, nul);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    return map;
+  }
+
+  private classifyNullability(node: ts.Node): NullabilityValue | null {
+    const type = this.checker.getTypeAtLocation(node);
+    if (
+      type.flags &
+      (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never)
+    ) {
+      return null;
+    }
+    if (type.flags & ts.TypeFlags.Null) return "Null";
+    if (type.flags & ts.TypeFlags.Undefined) return "Undefined";
+    if (!type.isUnion()) return null;
+
+    let hasNull = false;
+    let hasUndefined = false;
+    let hasConcrete = false;
+    for (const member of type.types) {
+      if (member.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return null;
+      if (member.flags & ts.TypeFlags.Null) {
+        hasNull = true;
+      } else if (member.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Void)) {
+        hasUndefined = true;
+      } else if (!(member.flags & ts.TypeFlags.Never)) {
+        hasConcrete = true;
+      }
+    }
+    if (!hasConcrete || (!hasNull && !hasUndefined)) return null;
+    if (hasNull) return "Nullable";
+    return "Undefined";
+  }
+
   diagnosticsForFile(filePath: string): Diagnostic[] {
     const source = this.program.getSourceFile(path.resolve(filePath));
-    if (
-      !source ||
-      source.isDeclarationFile ||
-      /\.[cm]?jsx?$/.test(source.fileName)
-    )
-      return [];
+    if (!source || source.isDeclarationFile) return [];
     const diagnostics: Diagnostic[] = [];
     const visit = (node: ts.Node): void => {
       if (

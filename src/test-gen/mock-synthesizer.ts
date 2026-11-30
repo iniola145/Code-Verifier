@@ -1,6 +1,50 @@
+import * as fs from "fs";
+import * as path from "path";
 import traverse from "@babel/traverse";
 import * as t from "@babel/types";
 import { MockSpec, TestFramework } from "./types";
+
+function loadAliasPrefixes(projectRoot?: string): string[] {
+  if (!projectRoot) return [];
+  const prefixes = new Set<string>();
+  const visited = new Set<string>();
+  const readConfig = (cfgPath: string): void => {
+    const resolved = path.resolve(cfgPath);
+    if (visited.has(resolved) || !fs.existsSync(resolved)) return;
+    visited.add(resolved);
+    try {
+      const raw = fs
+        .readFileSync(resolved, "utf-8")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/(^|[^:\\])\/\/.*$/gm, "$1");
+      const parsed = JSON.parse(raw);
+      const pathsObj = parsed?.compilerOptions?.paths as
+        | Record<string, string[]>
+        | undefined;
+      if (pathsObj) {
+        for (const pattern of Object.keys(pathsObj)) {
+          const star = pattern.indexOf("*");
+          const prefix = star === -1 ? pattern : pattern.slice(0, star);
+          if (prefix) prefixes.add(prefix);
+        }
+      }
+      if (Array.isArray(parsed?.references)) {
+        for (const ref of parsed.references) {
+          if (typeof ref?.path === "string") {
+            const target = ref.path.endsWith(".json")
+              ? ref.path
+              : path.join(ref.path, "tsconfig.json");
+            readConfig(path.resolve(path.dirname(resolved), target));
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed tsconfig
+    }
+  };
+  readConfig(path.join(projectRoot, "tsconfig.json"));
+  return [...prefixes];
+}
 
 /** Mock templates for well-known third-party packages */
 export const WELL_KNOWN_MOCKS: Record<
@@ -243,8 +287,13 @@ function extractImports(ast: any): ImportInfo[] {
 /**
  * Analyze a file's imports and generate mock specifications.
  */
-export function synthesizeMocks(ast: any, framework: TestFramework): MockSpec[] {
+export function synthesizeMocks(
+  ast: any,
+  framework: TestFramework,
+  projectRoot?: string,
+): MockSpec[] {
   const imports = extractImports(ast);
+  const aliasPrefixes = loadAliasPrefixes(projectRoot);
   const mocks: MockSpec[] = [];
   const fnKeyword = framework === "jest" ? "jest.fn()" : "vi.fn()";
   const fnBase = framework === "jest" ? "jest.fn" : "vi.fn";
@@ -266,6 +315,57 @@ export function synthesizeMocks(ast: any, framework: TestFramework): MockSpec[] 
       },
     });
     return methods;
+  };
+
+  // Helper to discover instance methods called on instances created via `new ClassName(...)`
+  const getInstanceMethodsForNew = (className: string): Set<string> => {
+    const instanceHolders = new Set<string>();
+    const refHolders = new Set<string>();
+    const instanceMethods = new Set<string>();
+    traverse(ast, {
+      NewExpression(nPath: any) {
+        if (!t.isIdentifier(nPath.node.callee, { name: className })) return;
+        const parent = nPath.parent;
+        if (t.isVariableDeclarator(parent) && t.isIdentifier(parent.id)) {
+          instanceHolders.add(parent.id.name);
+        } else if (t.isAssignmentExpression(parent)) {
+          if (t.isIdentifier(parent.left)) {
+            instanceHolders.add(parent.left.name);
+          } else if (
+            t.isMemberExpression(parent.left) &&
+            t.isIdentifier(parent.left.object) &&
+            t.isIdentifier(parent.left.property, { name: "current" })
+          ) {
+            refHolders.add(parent.left.object.name);
+          }
+        }
+      },
+    });
+    if (instanceHolders.size === 0 && refHolders.size === 0) {
+      return instanceMethods;
+    }
+    traverse(ast, {
+      CallExpression(cPath: any) {
+        const callee = cPath.node.callee;
+        if (!t.isMemberExpression(callee) || !t.isIdentifier(callee.property)) {
+          return;
+        }
+        if (
+          t.isIdentifier(callee.object) &&
+          instanceHolders.has(callee.object.name)
+        ) {
+          instanceMethods.add(callee.property.name);
+        } else if (
+          t.isMemberExpression(callee.object) &&
+          t.isIdentifier(callee.object.object) &&
+          t.isIdentifier(callee.object.property, { name: "current" }) &&
+          refHolders.has(callee.object.object.name)
+        ) {
+          instanceMethods.add(callee.property.name);
+        }
+      },
+    });
+    return instanceMethods;
   };
 
   // Helper to check how an identifier is used in the AST
@@ -352,8 +452,14 @@ export function synthesizeMocks(ast: any, framework: TestFramework): MockSpec[] 
       continue;
     }
 
-    // 2. Relative or path-aliased imports (e.g. ./api, ../services/auth, @/api/client, ~/utils)
-    if (mod.startsWith("./") || mod.startsWith("../") || mod.startsWith("@/") || mod.startsWith("~/")) {
+    // 2. Relative or path-aliased imports (e.g. ./api, ../services/auth, @/api/client, ~/utils, tsconfig paths)
+    const isInternalImport =
+      mod.startsWith("./") ||
+      mod.startsWith("../") ||
+      mod.startsWith("@/") ||
+      mod.startsWith("~/") ||
+      aliasPrefixes.some((prefix) => mod.startsWith(prefix));
+    if (isInternalImport) {
       // Skip mocking pure React Context / constant core modules so Providers and useContext work naturally
       const isPureContextOrConstantsModule =
         !imp.defaultSpecifier &&
@@ -405,12 +511,12 @@ export function synthesizeMocks(ast: any, framework: TestFramework): MockSpec[] 
         const isConstant =
           /^[A-Z][A-Z0-9_]+$/.test(named) &&
           (named.includes("_") || named.length >= 3);
-        const isErrorOrClass =
-          usage.usedWithNew ||
-          usage.usedWithInstanceof ||
-          /Error$/.test(named);
+        const isErrorClass = /Error$|Exception$/i.test(named);
+        const isGenericClass =
+          !isErrorClass && (usage.usedWithNew || usage.usedWithInstanceof);
         const isApiClient =
-          !isErrorOrClass &&
+          !isErrorClass &&
+          !isGenericClass &&
           !isConstant &&
           ([...methods].some((m) =>
             ["get", "post", "put", "delete", "patch"].includes(m),
@@ -425,7 +531,7 @@ export function synthesizeMocks(ast: any, framework: TestFramework): MockSpec[] 
           parts.push(
             `${named}: ${isNumericConst ? "1000" : `'test-${named.toLowerCase()}'`}`,
           );
-        } else if (isErrorOrClass) {
+        } else if (isErrorClass) {
           const staticHelpers: string[] = [
             `isApiError: ${fnBase}((err: any) => Boolean(err && (err.name === '${named}' || typeof err.status === 'number')))`,
             `fromPayload: ${fnBase}((status: number, payload: any, fallback?: string) => { const msg = (payload && typeof payload === 'object' && payload.message) ? payload.message : (typeof payload === 'string' && payload.length > 0 ? payload : (fallback || \`Request failed with status \${status}\`)); const err: any = new Error(msg); err.name = '${named}'; err.status = status; err.code = (payload && typeof payload === 'object' && payload.code) ? payload.code : \`HTTP_\${status}\`; err.details = payload; return err; })`,
@@ -438,6 +544,20 @@ export function synthesizeMocks(ast: any, framework: TestFramework): MockSpec[] 
           parts.push(
             `${named}: Object.assign(class extends Error { status: number; code: string; details?: unknown; constructor(statusOrMsg?: any, message?: string, code = 'API_ERROR', details?: unknown) { const msg = typeof statusOrMsg === 'number' ? (message || \`Request failed with status \${statusOrMsg}\`) : String(statusOrMsg || 'Error'); super(msg); this.name = '${named}'; this.status = typeof statusOrMsg === 'number' ? statusOrMsg : 500; this.code = code; this.details = details; } }, {\n      ${staticHelpers.join(",\n      ")},\n    })`,
           );
+        } else if (isGenericClass) {
+          const instanceMethods = getInstanceMethodsForNew(named);
+          const instanceFields = [...instanceMethods]
+            .map((m) => `${m} = ${fnKeyword};`)
+            .join(" ");
+          const staticEntries = [...methods].map((m) => `${m}: ${fnKeyword}`);
+          const classDef = `class { ${instanceFields ? `${instanceFields} ` : ""}constructor(..._args: any[]) {} }`;
+          if (staticEntries.length > 0) {
+            parts.push(
+              `${named}: Object.assign(${classDef}, {\n      ${staticEntries.join(",\n      ")},\n    })`,
+            );
+          } else {
+            parts.push(`${named}: ${classDef}`);
+          }
         } else if (isApiClient) {
           const allMethods = Array.from(
             new Set(["get", "post", "put", "delete", "patch", ...methods]),

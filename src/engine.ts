@@ -2,7 +2,7 @@ import * as fs from "fs";
 import * as path from "path";
 import traverse from "@babel/traverse";
 import * as t from "@babel/types";
-import { parseSourceCode } from "./parser/ast";
+import { parseFileCached, parseSourceCode } from "./parser/ast";
 import { CFGBuilder } from "./cfg/builder";
 import { AbstractInterpreter } from "./abstract-interpreter/fixpoint";
 import { paramNullabilitySeed } from "./abstract-interpreter/ts-types";
@@ -121,33 +121,87 @@ export function collectFunctionRoots(
 
 /**
  * Filters diagnostics suppressed in-source:
- *   // code-verifier-disable-next-line
- *   // code-verifier-disable-file
+ *   // code-verifier-disable-next-line [RULE-ID, ...] [-- reason]
+ *   // code-verifier-disable [RULE-ID, ...] [-- reason]
+ *   // code-verifier-disable-file [RULE-ID, ...] [-- reason]
+ *
+ * When rule IDs are omitted, all rules on the target line/file are suppressed.
+ * When rule IDs are listed, only matching rules (exact ID or family prefix)
+ * are suppressed so silencing one rule never hides unrelated security findings.
  */
+function parseSuppressionRules(remainder: string): Set<string> | null {
+  const withoutReason = remainder.split(/\s+--\s+/)[0] ?? "";
+  const cleaned = withoutReason.replace(/\*\/\s*$/, "").trim();
+  if (!cleaned) return null;
+  const ids = cleaned.match(/\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*\b/g);
+  return ids && ids.length > 0 ? new Set(ids) : null;
+}
+
+function matchesSuppression(
+  ruleId: string,
+  allowed: Set<string> | null,
+): boolean {
+  if (allowed === null) return true;
+  if (allowed.has(ruleId)) return true;
+  for (const entry of allowed) {
+    if (ruleId.startsWith(`${entry}-`)) return true;
+  }
+  return false;
+}
+
 function applySuppressions(
   diagnostics: Diagnostic[],
   lines: string[],
 ): Diagnostic[] {
-  const suppressedLines = new Set<number>();
-  let fileSuppressed = false;
+  const suppressedLines = new Map<number, Set<string> | null>();
+  let fileSuppressedAll = false;
+  const fileSuppressedRules = new Set<string>();
+
+  const addLineSuppression = (lineNum: number, rules: Set<string> | null) => {
+    if (rules === null) {
+      suppressedLines.set(lineNum, null);
+      return;
+    }
+    const existing = suppressedLines.get(lineNum);
+    if (existing === null) return;
+    if (!existing) {
+      suppressedLines.set(lineNum, new Set(rules));
+    } else {
+      for (const r of rules) existing.add(r);
+    }
+  };
 
   const marker = /code-verifier-disable(?:-next-line|-file)?/;
   lines.forEach((line, idx) => {
     const m = line.match(marker);
-    if (!m) return;
+    if (!m || m.index === undefined) return;
+    const remainder = line.slice(m.index + m[0].length);
+    const rules = parseSuppressionRules(remainder);
     if (m[0] === "code-verifier-disable-file") {
-      fileSuppressed = true;
+      if (rules === null) {
+        fileSuppressedAll = true;
+      } else {
+        for (const r of rules) fileSuppressedRules.add(r);
+      }
     } else if (m[0] === "code-verifier-disable-next-line") {
-      suppressedLines.add(idx + 2); // 1-based next line
+      addLineSuppression(idx + 2, rules);
     } else {
-      // bare `code-verifier-disable`: this line and the next
-      suppressedLines.add(idx + 1);
-      suppressedLines.add(idx + 2);
+      addLineSuppression(idx + 1, rules);
+      addLineSuppression(idx + 2, rules);
     }
   });
 
-  if (fileSuppressed) return [];
-  return diagnostics.filter((d) => !suppressedLines.has(d.loc.start.line));
+  if (fileSuppressedAll) return [];
+  return diagnostics.filter((d) => {
+    if (
+      fileSuppressedRules.size > 0 &&
+      matchesSuppression(d.ruleId, fileSuppressedRules)
+    ) {
+      return false;
+    }
+    if (!suppressedLines.has(d.loc.start.line)) return true;
+    return !matchesSuppression(d.ruleId, suppressedLines.get(d.loc.start.line)!);
+  });
 }
 
 const SEVERITY_RANK: Record<Diagnostic["severity"], number> = {
@@ -193,9 +247,6 @@ export class CodeVerifier {
     filePath = "input.tsx",
   ): Promise<VerificationResult> {
     const startTime = Date.now();
-    const diagnostics: Diagnostic[] = [];
-    const checks: VerificationCheck[] = [];
-
     let ast: t.File;
     let lines: string[];
     try {
@@ -205,6 +256,18 @@ export class CodeVerifier {
       // it as a visible, non-blocking result instead.
       return parseFailureResult(filePath, code, Date.now() - startTime, err);
     }
+    return this.verifyParsed(code, lines, ast, filePath, startTime);
+  }
+
+  private async verifyParsed(
+    code: string,
+    lines: string[],
+    ast: t.File,
+    filePath: string,
+    startTime: number,
+  ): Promise<VerificationResult> {
+    const diagnostics: Diagnostic[] = [];
+    const checks: VerificationCheck[] = [];
     checks.push({
       id: "parser",
       name: "Source parser",
@@ -236,7 +299,13 @@ export class CodeVerifier {
     let abstractAnalysisIncomplete = false;
 
     if (this.enableAI) {
-      const interpreter = new AbstractInterpreter(functionSummaries, symbols);
+      const inferredNullability =
+        this.semanticAnalysisIndex?.inferredNullabilityForFile(filePath);
+      const interpreter = new AbstractInterpreter(
+        functionSummaries,
+        symbols,
+        inferredNullability,
+      );
       const crashedRoots: string[] = [];
       for (const root of collectFunctionRoots(ast, symbols)) {
         if (root.body.length === 0) continue;
@@ -520,15 +589,21 @@ export class CodeVerifier {
   }
 
   /**
-   * Verifies a source file from filesystem.
+   * Verifies a source file from filesystem (reusing the shared AST parse cache).
    */
   public async verifyFile(filePath: string): Promise<VerificationResult> {
     const fullPath = path.resolve(filePath);
     if (!fs.existsSync(fullPath)) {
       throw new Error(`File does not exist: ${fullPath}`);
     }
-    const code = fs.readFileSync(fullPath, "utf8");
-    return this.verifyCode(code, fullPath);
+    const startTime = Date.now();
+    try {
+      const { code, lines, ast } = parseFileCached(fullPath);
+      return this.verifyParsed(code, lines, ast, fullPath, startTime);
+    } catch (err: any) {
+      const code = fs.readFileSync(fullPath, "utf8");
+      return parseFailureResult(fullPath, code, Date.now() - startTime, err);
+    }
   }
 }
 

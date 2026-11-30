@@ -866,7 +866,7 @@ export const AsyncLoadingTerminalStateRule: VerificationRule = {
   id: "STATE-001",
   name: "Async Loading State Can Remain Stuck",
   description:
-    "Detects async operations that clear loading only on the success path.",
+    "Detects async operations that clear loading state or ref locks only on the success path.",
   category: "CORRECTNESS",
   defaultSeverity: "MEDIUM",
   check(ctx) {
@@ -874,33 +874,73 @@ export const AsyncLoadingTerminalStateRule: VerificationRule = {
       Function(path) {
         if (!path.node.async) return;
         const text = path.toString();
+        if (!/\bawait\b/.test(text)) return;
+
         const start = text.match(
           /\b(set[A-Z]\w*(?:Loading|Pending)|setLoading)\s*\(\s*true\s*\)/,
         );
-        if (!start || !/\bawait\b/.test(text)) return;
-        const setter = start[1];
-        if (!new RegExp(`\\b${setter}\\s*\\(\\s*false\\s*\\)`).test(text))
-          return;
-        let safeFinally = false;
+        if (
+          start &&
+          new RegExp(`\\b${start[1]}\\s*\\(\\s*false\\s*\\)`).test(text)
+        ) {
+          const setter = start[1];
+          let safeFinally = false;
+          path.traverse({
+            TryStatement(inner) {
+              if (
+                inner.node.finalizer &&
+                new RegExp(`\\b${setter}\\s*\\(\\s*false\\s*\\)`).test(
+                  inner.get("finalizer").toString(),
+                )
+              )
+                safeFinally = true;
+            },
+          });
+          if (!safeFinally) {
+            report(
+              ctx,
+              path.node,
+              "STATE-001",
+              `Loading setter '${setter}' is not cleared in finally.`,
+              "If an awaited request rejects before the success-path reset, the UI can remain permanently disabled or show an endless spinner.",
+              `Move ${setter}(false) into a finally block that covers every awaited operation after loading begins.`,
+            );
+            return;
+          }
+        }
+
+        // Also check ref-based submission locks: `inFlightRef.current = true` ... `await` ... `inFlightRef.current = false`
+        const refLock = text.match(
+          /\b(\w*(?:submitting|inFlight|inflight|loading|locked|busy)\w*Ref)\.current\s*=\s*true\b/i,
+        );
+        if (!refLock) return;
+        const lockName = refLock[1];
+        const resetRe = new RegExp(`\\b${lockName}\\.current\\s*=\\s*false\\b`);
+        if (!resetRe.test(text)) return;
+
+        let lockProtected = false;
         path.traverse({
           TryStatement(inner) {
-            if (
-              inner.node.finalizer &&
-              new RegExp(`\\b${setter}\\s*\\(\\s*false\\s*\\)`).test(
-                inner.get("finalizer").toString(),
-              )
-            )
-              safeFinally = true;
+            if (inner.getFunctionParent() !== path) return;
+            const fin = inner.node.finalizer
+              ? inner.get("finalizer").toString()
+              : "";
+            const cat = inner.node.handler
+              ? inner.get("handler").toString()
+              : "";
+            if (resetRe.test(fin) || (inner.node.handler && resetRe.test(cat))) {
+              lockProtected = true;
+            }
           },
         });
-        if (safeFinally) return;
+        if (lockProtected) return;
         report(
           ctx,
           path.node,
           "STATE-001",
-          `Loading setter '${setter}' is not cleared in finally.`,
-          "If an awaited request rejects before the success-path reset, the UI can remain permanently disabled or show an endless spinner.",
-          `Move ${setter}(false) into a finally block that covers every awaited operation after loading begins.`,
+          `Ref submission lock '${lockName}.current' can remain stuck true on failure.`,
+          "If an awaited operation rejects before the success-path reset, the submission ref stays true and permanently blocks retries.",
+          `Reset ${lockName}.current = false inside a finally block around all awaited work.`,
         );
       },
     });

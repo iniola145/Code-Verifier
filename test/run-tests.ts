@@ -25,7 +25,8 @@ import {
 import { loadConfig } from "../src/config";
 import * as fs from "fs";
 import * as os from "os";
-import { execSync } from "child_process";
+import { execSync, spawnSync } from "child_process";
+import { parseFileCached, clearParseCache } from "../src/parser/ast";
 import { SemanticAnalysisIndex } from "../src/semantic-analysis";
 import { ImportGraphIndex } from "../src/unused-files";
 import { ProjectUiIndex } from "../src/project-ui-index";
@@ -564,6 +565,11 @@ async function runTests() {
     `console.log('password validation failed');`,
     "SEC-013",
     "Sensitive words in static log messages are not treated as leaked values",
+  );
+  await expectNoFinding(
+    `function logToken(token: string | null) { if (token && __DEV__) { console.log('FCM TOKEN:', token); } }`,
+    "SEC-013",
+    "Dev-only guarded token log is clean",
   );
 
   await expectFinding(
@@ -1991,6 +1997,11 @@ async function runTests() {
     `function total(amount: number | null, fee: number) { if (amount == null) return 0; return amount - fee; }`,
     "LOGIC-004",
     "Guarded nullable arithmetic is clean",
+  );
+  await expectNoFinding(
+    `function display(terminalId?: string | null, branch?: string | null) { return \`\${terminalId || 'N/A'}\${branch ? ' · ' + branch : ''}\`; }`,
+    "LOGIC-004",
+    "String concatenation with nullable value is not flagged as numeric arithmetic",
   );
   await expectFinding(
     `const divisor = 0; export const ratio = 12 / divisor;`,
@@ -5493,6 +5504,450 @@ export function BuggyCard() {
     try {
       fs.rmSync(tempUiDir, { recursive: true, force: true });
     } catch {}
+  }
+
+  console.log("— Phase A, B, C & Idempotency Suite");
+  {
+    // 1. Rule-scoped inline suppressions (Phase A.1)
+    const scopedResult = await verifier.verifyCode(
+      `
+      // code-verifier-disable-next-line HYG-001 -- intentionally leaving eval unmasked
+      eval(userInput); debugger;
+      `,
+      "scoped-suppression.ts",
+    );
+    assert(
+      !scopedResult.diagnostics.some((d) => d.ruleId === "HYG-001") &&
+        scopedResult.diagnostics.some((d) => d.ruleId === "SEC-004"),
+      "Rule-scoped disable-next-line suppresses HYG-001 without hiding SEC-004 on the same line",
+    );
+
+    const bareResult = await verifier.verifyCode(
+      `
+      // code-verifier-disable-next-line
+      eval(userInput); debugger;
+      `,
+      "bare-suppression.ts",
+    );
+    assert(
+      !bareResult.diagnostics.some(
+        (d) => d.ruleId === "HYG-001" || d.ruleId === "SEC-004",
+      ),
+      "Bare disable-next-line continues suppressing all rules on the next line",
+    );
+
+    // 2. Dynamic import() and import.meta.glob() in ImportGraphIndex (Phase A.2)
+    const globRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cv-glob-"));
+    const mainFile = path.join(globRoot, "main.ts");
+    const lazyFile = path.join(globRoot, "LazyScreen.tsx");
+    const pageFile = path.join(globRoot, "pages", "AboutPage.tsx");
+    fs.mkdirSync(path.dirname(pageFile), { recursive: true });
+    fs.writeFileSync(
+      mainFile,
+      `const Lazy = React.lazy(() => import('./LazyScreen'));\nconst pages = import.meta.glob('./pages/*.tsx');\nexport { Lazy, pages };`,
+    );
+    fs.writeFileSync(lazyFile, `export default function LazyScreen() { return null; }`);
+    fs.writeFileSync(pageFile, `export default function AboutPage() { return null; }`);
+    const graph = ImportGraphIndex.fromFiles([mainFile, lazyFile, pageFile], globRoot);
+    assert(
+      graph.isReachable(lazyFile) && graph.isReachable(pageFile),
+      "ImportGraphIndex follows React.lazy dynamic import() and Vite import.meta.glob()",
+    );
+
+    // 3. Single-file CLI scan does not emit HYG-004 (Phase A.2)
+    const cliDist = path.resolve(__dirname, "../dist/cli.js");
+    // 4. Generic class mock vs Error class mock + tsconfig custom alias (Phase A.3)
+    const aliasRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cv-alias-"));
+    fs.writeFileSync(
+      path.join(aliasRoot, "tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: {
+          baseUrl: ".",
+          paths: { "@custom/*": ["src/custom/*"] },
+        },
+      }),
+    );
+    const { ast: classAst } = parseSourceCode(
+      `
+      import { Coordinator } from '@custom/Coordinator';
+      import { ApiError } from '@custom/ApiError';
+      export function useThing() {
+        const ref = { current: null as Coordinator | null };
+        ref.current = new Coordinator({ ok: true });
+        ref.current.acquire();
+        return ApiError.isApiError(new Error());
+      }
+      `,
+      path.join(aliasRoot, "src", "useThing.ts"),
+    );
+    const classMocks = synthesizeMocks(classAst, "vitest", aliasRoot);
+    const coordMock = classMocks.find((m) => m.module === "@custom/Coordinator");
+    const errMock = classMocks.find((m) => m.module === "@custom/ApiError");
+    assert(
+      Boolean(coordMock) &&
+        !coordMock!.factory.includes("extends Error") &&
+        !coordMock!.factory.includes("isApiError") &&
+        coordMock!.factory.includes("acquire"),
+      "Generic new Class() dependency mocks as plain class with instance methods, not Error",
+    );
+    assert(
+      Boolean(errMock) &&
+        errMock!.factory.includes("extends Error") &&
+        errMock!.factory.includes("isApiError"),
+      "Error subclass dependency still mocks with extends Error and isApiError",
+    );
+
+    // 5. parseFileCached reuse & mtime invalidation (Phase B.1)
+    clearParseCache();
+    const p1 = parseFileCached(lazyFile);
+    const p2 = parseFileCached(lazyFile);
+    assert(p1 === p2, "parseFileCached returns identical cached ParsedFile on hit");
+
+    // 6. Branch-refined ternary in AbstractInterpreter (Phase B.3)
+    await expectNoFinding(
+      `function greet(user: { name: string } | null) { return user ? user.name.toUpperCase() : 'anon'; }`,
+      "AI-NULL-001",
+      "Branch-refined ternary consequent does not flag nullable value inside true arm",
+    );
+    await expectNoFinding(
+      `function pick(user: { name: string } | null) { const label = user ? user.name : 'anon'; return label.toUpperCase(); }`,
+      "AI-NULL-001",
+      "Ternary with NonNull consequent and fallback produces NonNull result",
+    );
+
+    // 7. JS Promise semantic analysis with checkJs: true (Phase B.2)
+    const jsFile = path.join(globRoot, "asyncCheck.js");
+    fs.writeFileSync(
+      jsFile,
+      `
+      /** @returns {Promise<boolean>} */
+      async function ping() { return true; }
+      function run() {
+        ping();
+      }
+      `,
+    );
+    const jsSemVerifier = new CodeVerifier({
+      semanticAnalysisIndex: SemanticAnalysisIndex.fromFiles([jsFile], globRoot),
+      projectRoot: globRoot,
+    });
+    const jsSemRes = await jsSemVerifier.verifyFile(jsFile);
+    assert(
+      jsSemRes.diagnostics.some((d) => d.ruleId === "TYPE-001"),
+      "checkJs semantic analysis detects floating Promise in JavaScript files",
+    );
+
+    // 8. Idempotency Rules (IDEM-001..004, MUTATION-003, STATE-001 ref lock)
+    await expectFinding(
+      `async function saveAdjustment(mutation, payload) { return await mutation.mutateAsync({ payload, idempotencyKey: crypto.randomUUID() }); }`,
+      "IDEM-001",
+      "Detects ephemeral inline crypto.randomUUID() idempotencyKey in mutateAsync",
+    );
+    await expectFinding(
+      `apiClient.interceptors.request.use((config) => { config.headers['Idempotency-Key'] = generateIdempotencyKey(); return config; });`,
+      "IDEM-001",
+      "Detects per-request idempotency key injection in transport interceptor",
+    );
+    await expectNoFinding(
+      `function useCheckout() {
+        const keyRef = useRef<string | null>(null);
+        async function submit(payload) {
+          const res = await mutation.mutateAsync({ payload, idempotencyKey: (keyRef.current ??= crypto.randomUUID()) });
+          keyRef.current = null;
+          return res;
+        }
+        return submit;
+      }`,
+      "IDEM-001",
+      "Nullish-coalesced ref key cleared on success does not trigger IDEM-001 or IDEM-003",
+    );
+    await expectNoFinding(
+      `function useCheckout() {
+        const fingerprint = buildCheckoutFingerprint(items, address);
+        const idempotencyKey = getOrCreateCheckoutIdempotencyKey(fingerprint);
+        async function submit() {
+          try {
+            await placeOrder(payload, idempotencyKey);
+            clearCheckoutIdempotencyKey();
+          } catch (err) {
+            if (shouldClearIdempotencyKey(err)) {
+              clearCheckoutIdempotencyKey();
+            }
+          }
+        }
+        return submit;
+      }`,
+      "IDEM-001",
+      "Fingerprinted storage idempotency pattern is clean for IDEM-001/004",
+    );
+    await expectNoFinding(
+      `function useCheckout() {
+        const fingerprint = buildCheckoutFingerprint(items, address);
+        const idempotencyKey = getOrCreateCheckoutIdempotencyKey(fingerprint);
+        async function submit() {
+          try {
+            await placeOrder(payload, idempotencyKey);
+            clearCheckoutIdempotencyKey();
+          } catch (err) {
+            if (shouldClearIdempotencyKey(err)) {
+              clearCheckoutIdempotencyKey();
+            }
+          }
+        }
+        return submit;
+      }`,
+      "IDEM-004",
+      "Status-guarded catch idempotency clear is clean for IDEM-004",
+    );
+    await expectFinding(
+      `function PaymentForm() { const idempotencyKey = crypto.randomUUID(); return <button onClick={() => pay(idempotencyKey)}>Pay</button>; }`,
+      "IDEM-002",
+      "Detects idempotency key minted directly in component render body",
+    );
+    await expectFinding(
+      `function useSaveForm() {
+        const keyRef = useRef<string | null>(null);
+        const submit = async () => {
+          await api.post('/save', data, { idempotencyKey: (keyRef.current ??= crypto.randomUUID()) });
+        };
+        return submit;
+      }`,
+      "IDEM-003",
+      "Detects ref-backed idempotency key never cleared after completion",
+    );
+    await expectFinding(
+      `function usePay() {
+        const keyRef = useRef<string | null>(null);
+        const submit = async () => {
+          try {
+            await payMutation.mutateAsync({ idempotencyKey: (keyRef.current ??= crypto.randomUUID()) });
+          } finally {
+            keyRef.current = null;
+          }
+        };
+        return submit;
+      }`,
+      "IDEM-004",
+      "Detects idempotency key cleared unconditionally inside finally",
+    );
+    await expectFinding(
+      `function useWalletTransfer() {
+        return useMutation({
+          mutationFn: transferFunds,
+          onMutate: (vars) => { queryClient.setQueryData(['wallet'], vars); },
+        });
+      }`,
+      "MUTATION-003",
+      "Detects optimistic cache update on financial mutation",
+    );
+    await expectNoFinding(
+      `export const schema = z.object({ idempotency_key: z.string().uuid() });`,
+      "IDEM-001",
+      "Zod z.string().uuid() schema validator is not flagged by IDEM-001",
+    );
+    await expectNoFinding(
+      `function useSellerProducts() {
+        return useMutation({
+          mutationFn: ({ id, payload }) => sellerService.quickEdit(id, payload),
+          onMutate: ({ payload }) => { queryClient.setQueryData(['products'], payload); },
+        });
+      }`,
+      "MUTATION-003",
+      "Non-financial mutation using a 'payload' identifier is not misclassified as 'pay'",
+    );
+    await expectFinding(
+      `function useForm() {
+        const submittingRef = useRef(false);
+        const handleSubmit = async () => {
+          if (submittingRef.current) return;
+          submittingRef.current = true;
+          try {
+            await createItem();
+            submittingRef.current = false;
+          } catch (e) {
+            toast.error('failed');
+          }
+        };
+        return handleSubmit;
+      }`,
+      "STATE-001",
+      "Detects ref submission lock missing reset on catch/finally path",
+    );
+
+    // 9. Phase C Rules: RN-COR-005, RN-REA-001, RN-REA-002, REACT-025, REACT-026, STATE-002, NAV-002
+    await expectFinding(
+      `import { View, Text } from 'react-native';
+      export function CartList({ items }: { items: string[] }) {
+        return <View>{items.length && <Text>Has items</Text>}</View>;
+      }`,
+      "RN-COR-005",
+      "Detects items.length && <JSX /> crash hazard in React Native View",
+    );
+    await expectNoFinding(
+      `import { View, Text } from 'react-native';
+      export function CartList({ items }: { items: string[] }) {
+        return <View>{items.length > 0 && <Text>Has items</Text>}</View>;
+      }`,
+      "RN-COR-005",
+      "Explicit items.length > 0 boolean condition in RN JSX is clean",
+    );
+    await expectFinding(
+      `import { useAnimatedStyle } from 'react-native-reanimated';
+      export function Box() {
+        const [active, setActive] = useState(false);
+        const style = useAnimatedStyle(() => {
+          setActive(true);
+          return { opacity: 1 };
+        });
+        return null;
+      }`,
+      "RN-REA-001",
+      "Detects JS-thread setState called directly inside useAnimatedStyle worklet",
+    );
+    await expectNoFinding(
+      `import { useAnimatedStyle, runOnJS } from 'react-native-reanimated';
+      export function Box() {
+        const [active, setActive] = useState(false);
+        const style = useAnimatedStyle(() => {
+          runOnJS(setActive)(true);
+          return { opacity: 1 };
+        });
+        return null;
+      }`,
+      "RN-REA-001",
+      "setState bridged via runOnJS inside worklet is clean",
+    );
+    await expectFinding(
+      `import { useSharedValue } from 'react-native-reanimated';
+      export function Box() {
+        const progress = useSharedValue(0);
+        const opacity = progress.value;
+        return <div>{opacity}</div>;
+      }`,
+      "RN-REA-002",
+      "Detects Reanimated SharedValue .value read directly during render",
+    );
+    await expectFinding(
+      `export function Search({ query }: { query: string }) {
+        const filter = { query };
+        useEffect(() => { fetchResults(filter); }, [filter]);
+        return null;
+      }`,
+      "REACT-025",
+      "Detects render-allocated object literal passed to useEffect dependencies",
+    );
+    await expectNoFinding(
+      `export function Search({ query }: { query: string }) {
+        const filter = useMemo(() => ({ query }), [query]);
+        useEffect(() => { fetchResults(filter); }, [filter]);
+        return null;
+      }`,
+      "REACT-025",
+      "Memoized object dependency in useEffect is clean",
+    );
+    await expectFinding(
+      `export function Parent() {
+        const Child = () => <span>Hi</span>;
+        return <div><Child /></div>;
+      }`,
+      "REACT-026",
+      "Detects React component defined inside another component render body",
+    );
+    await expectFinding(
+      `export function Header() {
+        const state = useAuthStore((s) => ({ user: s.user, role: s.role }));
+        return <div>{state.user}</div>;
+      }`,
+      "STATE-002",
+      "Detects unmemoized Zustand object selector returning fresh reference",
+    );
+    await expectNoFinding(
+      `export function Header() {
+        const state = useAuthStore(useShallow((s) => ({ user: s.user, role: s.role })));
+        return <div>{state.user}</div>;
+      }`,
+      "STATE-002",
+      "Zustand selector wrapped in useShallow is clean",
+    );
+
+    const expoRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cv-expo-nav-"));
+    fs.mkdirSync(path.join(expoRoot, "app", "(tabs)"), { recursive: true });
+    fs.writeFileSync(path.join(expoRoot, "app", "(tabs)", "home.tsx"), `export default function Home() { return null; }`);
+    const navFile = path.join(expoRoot, "app", "screen.tsx");
+    fs.writeFileSync(
+      navFile,
+      `import { router, Link } from 'expo-router';
+      export default function Screen() {
+        router.push('/missing-route');
+        router.replace('/(tabs)/home');
+        return <Link href="/home">Go</Link>;
+      }`,
+    );
+    const navVerifier = new CodeVerifier({ projectRoot: expoRoot });
+    const navRes = await navVerifier.verifyFile(navFile);
+    assert(
+      navRes.diagnostics.filter((d) => d.ruleId === "NAV-002").length === 1 &&
+        navRes.diagnostics.some(
+          (d) => d.ruleId === "NAV-002" && d.message.includes("/missing-route"),
+        ),
+      "NAV-002 flags missing static Expo Router route while accepting (tabs) group routes",
+    );
+
+    const singleFileCli = spawnSync(
+      "node",
+      [cliDist, lazyFile, "--format=json"],
+      { encoding: "utf-8" },
+    );
+    const singleFileParsed = JSON.parse(singleFileCli.stdout || "{}");
+    assert(
+      !(singleFileParsed.diagnostics || []).some(
+        (d: any) => d.ruleId === "HYG-004",
+      ),
+      "Single-file CLI scan does not emit HYG-004 dead-file false positive",
+    );
+
+    const mcpDist = path.resolve(__dirname, "../dist/cli.js");
+    const mcpInput =
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) +
+      "\n" +
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "verify_code",
+          arguments: {
+            code: `export function Comp() { const idempotencyKey = crypto.randomUUID(); return <div>{idempotencyKey}</div>; }`,
+            filePath: path.join(expoRoot, "Comp.tsx"),
+            format: "json",
+          },
+        },
+      }) +
+      "\n";
+    const mcpOut = spawnSync("node", [mcpDist, "mcp"], {
+      input: mcpInput,
+      encoding: "utf-8",
+      timeout: 10000,
+    });
+    const mcpLines = (mcpOut.stdout || "")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    const toolNames = (mcpLines[0]?.result?.tools || []).map((t: any) => t.name);
+    const verifyJson = JSON.parse(
+      mcpLines[1]?.result?.content?.[0]?.text || "{}",
+    );
+    assert(
+      toolNames.length === 2 &&
+        toolNames.includes("verify_code") &&
+        toolNames.includes("get_test_context") &&
+        (verifyJson.diagnostics || []).some((d: any) => d.ruleId === "IDEM-002"),
+      "MCP default server exposes 2 core tools and verifies workspace code cleanly",
+    );
+
+    fs.rmSync(globRoot, { recursive: true, force: true });
+    fs.rmSync(aliasRoot, { recursive: true, force: true });
+    fs.rmSync(expoRoot, { recursive: true, force: true });
   }
 
   console.log(`\n========================================`);

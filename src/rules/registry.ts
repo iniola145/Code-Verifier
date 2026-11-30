@@ -631,6 +631,12 @@ const METADATA: Record<string, MetadataFields> = {
     frameworks: ["REACT_NATIVE", "EXPO"],
     documentationUrl: "https://docs.expo.dev/router/basics/notation/",
   },
+  "NAV-002": {
+    confidence: "HIGH",
+    requirements: ["AST", "PROJECT_CONTEXT"],
+    frameworks: ["REACT_NATIVE", "EXPO"],
+    documentationUrl: "https://docs.expo.dev/router/navigating-pages/",
+  },
   "NAT-001": {
     confidence: "HIGH",
     requirements: ["PROJECT_CONTEXT"],
@@ -752,6 +758,61 @@ const METADATA: Record<string, MetadataFields> = {
     requirements: ["AST"],
     frameworks: ["REACT", "WEB", "REACT_NATIVE", "EXPO"],
     documentationUrl: "https://testing-library.com/docs/react-testing-library/intro/",
+  },
+  "IDEM-001": {
+    confidence: "HIGH",
+    requirements: ["AST"],
+    frameworks: ["TYPESCRIPT", "REACT", "WEB", "REACT_NATIVE", "EXPO"],
+  },
+  "IDEM-002": {
+    confidence: "HIGH",
+    requirements: ["AST"],
+    frameworks: ["REACT", "WEB", "REACT_NATIVE", "EXPO"],
+  },
+  "IDEM-003": {
+    confidence: "MEDIUM",
+    requirements: ["AST"],
+    frameworks: ["REACT", "WEB", "REACT_NATIVE", "EXPO"],
+  },
+  "IDEM-004": {
+    confidence: "HIGH",
+    requirements: ["AST"],
+    frameworks: ["TYPESCRIPT", "REACT", "WEB", "REACT_NATIVE", "EXPO"],
+  },
+  "MUTATION-003": {
+    confidence: "HIGH",
+    requirements: ["AST"],
+    frameworks: ["REACT", "WEB", "REACT_NATIVE", "EXPO"],
+  },
+  "RN-COR-005": {
+    confidence: "HIGH",
+    requirements: ["AST"],
+    frameworks: ["REACT_NATIVE", "EXPO"],
+  },
+  "RN-REA-001": {
+    confidence: "HIGH",
+    requirements: ["AST"],
+    frameworks: ["REACT_NATIVE", "EXPO"],
+  },
+  "RN-REA-002": {
+    confidence: "MEDIUM",
+    requirements: ["AST"],
+    frameworks: ["REACT_NATIVE", "EXPO"],
+  },
+  "REACT-025": {
+    confidence: "MEDIUM",
+    requirements: ["AST"],
+    frameworks: ["REACT", "WEB", "REACT_NATIVE", "EXPO"],
+  },
+  "REACT-026": {
+    confidence: "HIGH",
+    requirements: ["AST"],
+    frameworks: ["REACT", "WEB", "REACT_NATIVE", "EXPO"],
+  },
+  "STATE-002": {
+    confidence: "HIGH",
+    requirements: ["AST"],
+    frameworks: ["REACT", "WEB", "REACT_NATIVE", "EXPO"],
   },
 };
 

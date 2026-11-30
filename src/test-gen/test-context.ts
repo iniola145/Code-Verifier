@@ -4,6 +4,9 @@ import traverse from "@babel/traverse";
 import * as t from "@babel/types";
 import { CodeVerifier } from "../engine";
 import { parseSourceCode } from "../parser/ast";
+import { ProjectSummaryIndex } from "../abstract-interpreter/project-summaries";
+import { ProjectUiIndex } from "../project-ui-index";
+import { SemanticAnalysisIndex } from "../semantic-analysis";
 import {
   detectFramework,
   findProjectRoot,
@@ -48,12 +51,22 @@ export interface TestContextReport {
   guidelines: string[];
 }
 
+export interface SharedTestContextIndexes {
+  verifier?: CodeVerifier;
+  projectSummaryIndex?: ProjectSummaryIndex;
+  projectUiIndex?: ProjectUiIndex;
+  semanticAnalysisIndex?: SemanticAnalysisIndex;
+  disabledRules?: string[];
+  severityOverrides?: Record<string, string>;
+}
+
 /**
  * Extract rich semantic and architectural context from a file for an LLM to generate tests.
  */
 export async function getTestContextForFile(
   filePath: string,
   codeOverride?: string,
+  sharedIndexes?: SharedTestContextIndexes,
 ): Promise<TestContextReport> {
   const resolvedPath = path.resolve(filePath);
   const code =
@@ -66,11 +79,20 @@ export async function getTestContextForFile(
   const { ast } = parseSourceCode(code, resolvedPath);
 
   // 1. Synthesize smart mocks
-  const mockSpecs = synthesizeMocks(ast, framework);
+  const mockSpecs = synthesizeMocks(ast, framework, projectRoot);
   const suggestedMocks = generateMockCode(mockSpecs, framework);
 
   // 2. Run static verification for latent defects
-  const verifier = new CodeVerifier({ projectRoot });
+  const verifier =
+    sharedIndexes?.verifier ??
+    new CodeVerifier({
+      projectRoot,
+      projectSummaryIndex: sharedIndexes?.projectSummaryIndex,
+      projectUiIndex: sharedIndexes?.projectUiIndex,
+      semanticAnalysisIndex: sharedIndexes?.semanticAnalysisIndex,
+      disabledRules: sharedIndexes?.disabledRules,
+      severityOverrides: sharedIndexes?.severityOverrides,
+    });
   const verifyResult = await verifier.verifyCode(code, resolvedPath);
 
   // 3. Inspect AST for exports and methods

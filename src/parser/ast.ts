@@ -1,3 +1,5 @@
+import * as fs from "fs";
+import * as path from "path";
 import { parse, ParserOptions } from "@babel/parser";
 import * as t from "@babel/types";
 import { RangeLocation } from "../types/verifier";
@@ -6,6 +8,43 @@ export interface ParsedFile {
   code: string;
   lines: string[];
   ast: t.File;
+}
+
+const MAX_PARSE_CACHE_SIZE = 4000;
+const parseCache = new Map<
+  string,
+  { mtimeMs: number; size: number; parsed: ParsedFile }
+>();
+
+/** Clears the shared in-memory AST parse cache. */
+export function clearParseCache(): void {
+  parseCache.clear();
+}
+
+/**
+ * Reads and parses a source file, reusing a cached AST when mtime and size
+ * match. Eliminates duplicate disk reads and Babel parses across project
+ * indexes and per-file verification passes.
+ */
+export function parseFileCached(filePath: string): ParsedFile {
+  const resolved = path.resolve(filePath);
+  const stat = fs.statSync(resolved);
+  const hit = parseCache.get(resolved);
+  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
+    return hit.parsed;
+  }
+  const code = fs.readFileSync(resolved, "utf8");
+  const parsed = parseSourceCode(code, resolved);
+  if (parseCache.size >= MAX_PARSE_CACHE_SIZE) {
+    const oldest = parseCache.keys().next().value;
+    if (oldest !== undefined) parseCache.delete(oldest);
+  }
+  parseCache.set(resolved, {
+    mtimeMs: stat.mtimeMs,
+    size: stat.size,
+    parsed,
+  });
+  return parsed;
 }
 
 const DEFAULT_PARSER_OPTIONS: ParserOptions = {

@@ -28,6 +28,8 @@ import { RACE_CONDITION_RULES } from "./race-condition-rules";
 import { SERVER_STATE_RULES } from "./server-state-rules";
 import { FORM_STYLE_RULES } from "./form-style-rules";
 import { COMPONENT_CONTRACT_RULES } from "./component-contract-rules";
+import { IDEMPOTENCY_RULES } from "./idempotency-rules";
+import { REACT_ECOSYSTEM_RULES } from "./react-ecosystem-rules";
 
 // =========================================================================
 // 1. Insecure AsyncStorage for Sensitive Data (CWE-312)
@@ -1361,5 +1363,7 @@ export const ALL_RULES: VerificationRule[] = [
   ...SERVER_STATE_RULES,
   ...FORM_STYLE_RULES,
   ...COMPONENT_CONTRACT_RULES,
+  ...IDEMPOTENCY_RULES,
+  ...REACT_ECOSYSTEM_RULES,
   ...HYGIENE_RULES,
 ];

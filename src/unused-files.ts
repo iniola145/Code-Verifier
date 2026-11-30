@@ -2,7 +2,7 @@ import * as fs from "fs";
 import * as path from "path";
 import traverse from "@babel/traverse";
 import * as t from "@babel/types";
-import { parseSourceCode } from "./parser/ast";
+import { parseFileCached } from "./parser/ast";
 
 const RESOLVE_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"];
 
@@ -168,17 +168,11 @@ export class ImportGraphIndex {
 
   private addFile(file: string): void {
     const exports = new Set<string>();
-    let code: string;
-    try {
-      code = fs.readFileSync(file, "utf-8");
-    } catch {
-      return;
-    }
     let ast: t.File;
     try {
-      ast = parseSourceCode(code, file).ast;
+      ast = parseFileCached(file).ast;
     } catch {
-      return; // Unparseable files import nothing we can map.
+      return; // Unparseable or unreadable files import nothing we can map.
     }
     traverse(ast, {
       ImportDeclaration: (path) => {
@@ -206,9 +200,38 @@ export class ImportGraphIndex {
       },
       CallExpression: (path) => {
         const callee = path.node.callee;
-        if (!t.isIdentifier(callee, { name: "require" })) return;
-        const arg = path.node.arguments[0];
-        if (t.isStringLiteral(arg)) this.recordImport(file, arg.value, null);
+        // CommonJS require('./mod')
+        if (t.isIdentifier(callee, { name: "require" })) {
+          const arg = path.node.arguments[0];
+          if (t.isStringLiteral(arg)) this.recordImport(file, arg.value, null);
+          return;
+        }
+        // Dynamic ESM import('./LazyScreen') and React.lazy(() => import('./LazyScreen'))
+        if (t.isImport(callee)) {
+          const arg = path.node.arguments[0];
+          if (t.isStringLiteral(arg)) this.recordImport(file, arg.value, null);
+          return;
+        }
+        // Vite import.meta.glob('./pages/**/*.tsx')
+        if (
+          t.isMemberExpression(callee) &&
+          t.isMetaProperty(callee.object) &&
+          t.isIdentifier(callee.property) &&
+          (callee.property.name === "glob" ||
+            callee.property.name === "globEager")
+        ) {
+          const first = path.node.arguments[0];
+          const patterns: string[] = [];
+          if (t.isStringLiteral(first)) patterns.push(first.value);
+          else if (t.isArrayExpression(first)) {
+            for (const el of first.elements) {
+              if (t.isStringLiteral(el)) patterns.push(el.value);
+            }
+          }
+          for (const pat of patterns) {
+            this.recordGlobImport(file, pat);
+          }
+        }
       },
     });
     this.exportedNames.set(path.resolve(file), exports);
@@ -355,6 +378,42 @@ export class ImportGraphIndex {
     const names = this.importedNames.get(importer)?.get(barrel);
     if (names === null) return true;
     return namesCanSatisfy(exposedNames, names ?? new Set());
+  }
+
+  /**
+   * Resolves a Vite `import.meta.glob` pattern relative to `file` and records
+   * edges to every matching file in `this.known`.
+   */
+  private recordGlobImport(file: string, pattern: string): void {
+    const clean = pattern.replace(/^\.\//, "");
+    const baseDir = pattern.startsWith("/")
+      ? "/"
+      : path.dirname(path.resolve(file));
+    const escaped = clean
+      .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+      .replace(/\*\*/g, "__GLOBSTAR__")
+      .replace(/\*/g, "[^/]*")
+      .replace(/__GLOBSTAR__/g, ".*");
+    const regex = new RegExp(`^${escaped}$`);
+    const importerKey = path.resolve(file);
+    for (const candidate of this.known) {
+      const rel = path.relative(baseDir, candidate).replace(/\\/g, "/");
+      if (rel.startsWith("..") || path.isAbsolute(rel)) continue;
+      if (regex.test(rel)) {
+        let set = this.imports.get(importerKey);
+        if (!set) {
+          set = new Set();
+          this.imports.set(importerKey, set);
+        }
+        set.add(candidate);
+        let byTarget = this.importedNames.get(importerKey);
+        if (!byTarget) {
+          byTarget = new Map();
+          this.importedNames.set(importerKey, byTarget);
+        }
+        byTarget.set(candidate, null);
+      }
+    }
   }
 
   /**

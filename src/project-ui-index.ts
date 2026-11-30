@@ -3,7 +3,7 @@ import * as path from "path";
 import traverse from "@babel/traverse";
 import * as t from "@babel/types";
 import ts from "typescript";
-import { parseSourceCode } from "./parser/ast";
+import { parseFileCached, parseSourceCode } from "./parser/ast";
 
 export interface SchemaTypeFact {
   schemaName: string;
@@ -184,8 +184,7 @@ export class ProjectUiIndex {
 
   private indexFile(filePath: string): void {
     try {
-      const code = fs.readFileSync(filePath, "utf8");
-      const { ast } = parseSourceCode(code, filePath);
+      const { ast } = parseFileCached(filePath);
       const localSchemas = collectSchemaTypes(ast);
       const localStyles = collectStyleObjects(ast, filePath);
       const localContracts = collectComponentContracts(ast, filePath);

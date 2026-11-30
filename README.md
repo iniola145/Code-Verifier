@@ -102,14 +102,14 @@ Launch with `npx -y code-verifier mcp --experimental` to enable beta workflows:
 
 ## Rule Categories Summary
 
-Code Verifier ships **128** registry rules (plus project-wide `HYG-004` dead-file detection). See [docs/RULES.md](docs/RULES.md) for the complete rule table, or run `npx code-verifier --list-rules`.
+Code Verifier ships **140** registry rules (plus project-wide `HYG-004` dead-file detection). See [docs/RULES.md](docs/RULES.md) for the complete rule table, or run `npx code-verifier --list-rules`.
 
 - **Security & Injection (`SEC-*`, `RN-SEC-*`, `WEB-*`, `NET-*`, `AUTH-*`)**: Hardcoded secrets, `eval()`, `dangerouslySetInnerHTML`, SQL/command/path injection, SSRF, prototype pollution, insecure cookies/CORS, unverified JWTs, AsyncStorage/localStorage leaks, and WebView XSS/TLS misconfigurations.
-- **React & React 19 (`REACT-*`)**: Conditional hooks, infinite `useEffect` loops, missing effect cleanups, stale closures, render-phase ref access (`REACT-007`), Fast Refresh hazards (`REACT-020`), and removed React 19 APIs (`REACT-009`–`019`).
-- **Abstract Interpretation & Type Semantics (`AI-NULL-001`, `AI-TAINT-001`, `TYPE-001`–`002`)**: Path-sensitive null/undefined dereferences, source-to-sink taint tracking, floating Promises, and Promise-valued conditions.
-- **Async Races & Server State (`RACE-*`, `QUERY-*`, `MUTATION-*`, `OFFLINE-*`, `STATE-*`)**: Disconnected `AbortController`s, stale async overwrites, unawaited cache invalidations, incomplete React Query keys/pagination, retried mutations without idempotency keys, and stuck loading flags.
+- **React & React 19 (`REACT-*`)**: Conditional hooks, infinite `useEffect` loops, unstable hook dependencies (`REACT-025`), nested component definitions (`REACT-026`), missing effect cleanups, stale closures, render-phase ref access (`REACT-007`), Fast Refresh hazards (`REACT-020`), and removed React 19 APIs (`REACT-009`–`019`).
+- **Abstract Interpretation & Type Semantics (`AI-NULL-001`, `AI-TAINT-001`, `TYPE-001`–`002`)**: Path-sensitive null/undefined dereferences (seeded from TypeScript/JS inference), source-to-sink taint tracking, floating Promises, and Promise-valued conditions.
+- **Idempotency, Async Races & Server State (`IDEM-*`, `RACE-*`, `QUERY-*`, `MUTATION-*`, `OFFLINE-*`, `STATE-*`)**: Per-call/render/leaked idempotency keys (`IDEM-001`–`004`), optimistic financial mutation guards (`MUTATION-003`), Zustand unmemoized selectors (`STATE-002`), disconnected `AbortController`s, stale async overwrites, unawaited cache invalidations, incomplete React Query keys/pagination, and stuck loading/ref locks (`STATE-001`).
 - **Forms, Services & Component Contracts (`FORM-*`, `SERVICE-*`, `COMP-*`, `STYLE-*`)**: Unvalidated schema-backed forms, silent submit returns, unparsed API responses, missing upload size bounds, missing required props, and undefined CSS/style keys.
-- **React Native, Expo & Mobile Config (`RN-COR-*`, `MOB-*`, `NAV-*`, `NAT-001`)**: `FlatList` index keys, `Animated` `useNativeDriver` mismatches, Expo Router route exports, `Podfile.lock` autolinking drift, and Android/iOS manifest/plist security checks.
+- **React Native, Expo & Mobile Config (`RN-COR-*`, `RN-REA-*`, `MOB-*`, `NAV-*`, `NAT-001`)**: Raw number/string JSX short-circuit crashes (`RN-COR-005`), Reanimated worklet/SharedValue safety (`RN-REA-001`–`002`), `FlatList` index keys, `Animated` `useNativeDriver` mismatches, Expo Router route exports & static route validation (`NAV-001`–`002`), `Podfile.lock` autolinking drift, and Android/iOS manifest/plist security checks.
 - **Reliability, Logic & Hygiene (`LOGIC-*`, `ASYNC-*`, `REL-*`, `HYG-*`, `API-*`, `SUP-*`, `IAC-*`, `TEST-001`)**: Unreachable code, NaN comparisons, empty catch blocks, `finally` control-flow overrides, unused imports/files, API error leaks, GitHub Actions/Docker/K8s/Terraform hardening, and React test anti-patterns.
 
 ---
@@ -139,11 +139,11 @@ Discovered by walking up from the target path (all keys optional):
 ### Inline Suppressions
 
 ```tsx
-// code-verifier-disable-next-line
+// code-verifier-disable-next-line RN-SEC-001 -- intentionally non-sensitive cache blob
 await AsyncStorage.setItem("cache_blob", blob);
 ```
 
-Also available: `// code-verifier-disable` (this + next line) and `// code-verifier-disable-file`.
+Also available: `// code-verifier-disable [RULE-ID]` (this + next line) and `// code-verifier-disable-file [RULE-ID]`. Omit rule IDs to suppress all rules on the target line/file.
 
 Hit a false positive? [Open a false-positive report](https://github.com/iniola145/Code-Verifier/issues/new/choose) with the rule ID and a minimal snippet.
 
@@ -156,7 +156,7 @@ Hit a false positive? [Open a false-positive report](https://github.com/iniola14
 1. **Parsing** ([src/parser/ast.ts](src/parser/ast.ts)) — Babel parse for TS/TSX/JS/JSX, decorators, and top-level `await`.
 2. **CFG Construction** ([src/cfg/builder.ts](src/cfg/builder.ts)) — Per-function Control Flow Graphs with `if`/`else`, loops, `switch`, `try`/`catch`/`finally`, and labeled branch conditions.
 3. **Abstract Interpretation** ([src/abstract-interpreter/fixpoint.ts](src/abstract-interpreter/fixpoint.ts)) — Worklist fixed-point with widening (`∇`), path-sensitive refinement ([refine.ts](src/abstract-interpreter/refine.ts)), TypeScript annotation seeding ([ts-types.ts](src/abstract-interpreter/ts-types.ts)), and bounded cross-file function summaries ([function-summaries.ts](src/abstract-interpreter/function-summaries.ts)).
-4. **Type Semantics & Pattern Rules** ([src/semantic-analysis.ts](src/semantic-analysis.ts), [src/rules/](src/rules/)) — Shared TypeScript `TypeChecker` for Promise semantics plus 128 AST/project rules.
+4. **Type Semantics & Pattern Rules** ([src/semantic-analysis.ts](src/semantic-analysis.ts), [src/rules/](src/rules/)) — Shared TypeScript `TypeChecker` (with `checkJs`) for Promise semantics and nullability seeding plus 140 AST/project rules.
 5. **Platform Checks** ([src/mobile-config.ts](src/mobile-config.ts), [src/native-consistency.ts](src/native-consistency.ts)) — Expo/Android/iOS config checks and `ios/Podfile.lock` pod cross-checks.
 
 ### Running Tests
@@ -168,7 +168,7 @@ npm run benchmark # Precision/recall regression gate (>= 95%)
 
 ### Honest Limitations
 
-- The 128 rules cover selected correctness, reliability, quality, framework, platform/deployment configuration, supply-chain, API, and CWE classes; they do not guarantee defect-free or secure software. Use this verifier alongside type checking, linting, tests, dependency scanning, platform tooling, and review.
+- The 140 rules cover selected correctness, reliability, quality, framework, platform/deployment configuration, supply-chain, API, and CWE classes; they do not guarantee defect-free or secure software. Use this verifier alongside type checking, linting, tests, dependency scanning, platform tooling, and review.
 - The transfer function models assignments of literals, identifiers, arithmetic, `await`, logicals, unary, and property reads. Unmodeled expressions become `Top` — **unknown values are never reported as null dereferences**, so precision is limited but reports are trustworthy.
 - Taint sources/sinks remain a curated list; anything outside it (for example arbitrary `fetch` responses) is not automatically treated as tainted. Field paths, expression recursion, destructuring, standard collection callbacks, and parameter-to-return/sink summaries are bounded to keep scans terminating and findings explainable.
 - Cross-file analysis follows relative ESM imports/re-exports and TypeScript `baseUrl`/`paths` mappings only when the resolved target is already in the analyzed file set. External packages, mutable module state, dynamic property names, and general interprocedural control flow are not modeled.

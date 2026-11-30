@@ -104,18 +104,19 @@ function identifierCanBeNullish(path: NodePath<t.Identifier>): boolean {
 
 function isNullishGuarded(path: NodePath<t.Identifier>): boolean {
   const guardedByAncestor = !!path.findParent((parent) => {
-    if (!parent.isIfStatement()) return false;
+    if (!parent.isIfStatement() && !parent.isConditionalExpression())
+      return false;
     const test = parent.node.test;
+    const consequent = parent.get("consequent") as NodePath<t.Node>;
     const name = path.node.name;
     return (
-      (t.isIdentifier(test, { name }) &&
-        parent.get("consequent").isAncestor(path)) ||
+      (t.isIdentifier(test, { name }) && consequent.isAncestor(path)) ||
       (t.isBinaryExpression(test) &&
         ["!=", "!=="].includes(test.operator) &&
         t.isIdentifier(test.left, { name }) &&
         (t.isNullLiteral(test.right) ||
           t.isIdentifier(test.right, { name: "undefined" })) &&
-        parent.get("consequent").isAncestor(path))
+        consequent.isAncestor(path))
     );
   });
   if (guardedByAncestor) return true;
@@ -156,6 +157,14 @@ export const NullableArithmeticRule: VerificationRule = {
     traverse(ctx.ast, {
       BinaryExpression(path) {
         if (!["+", "-", "*", "/", "%", "**"].includes(path.node.operator))
+          return;
+        if (
+          path.node.operator === "+" &&
+          (t.isStringLiteral(path.node.left) ||
+            t.isStringLiteral(path.node.right) ||
+            t.isTemplateLiteral(path.node.left) ||
+            t.isTemplateLiteral(path.node.right))
+        )
           return;
         for (const side of [path.get("left"), path.get("right")]) {
           if (!side.isIdentifier()) continue;
@@ -236,6 +245,14 @@ export const UncheckedNumericParseRule: VerificationRule = {
     traverse(ctx.ast, {
       BinaryExpression(path) {
         if (!["+", "-", "*", "/", "%", "**"].includes(path.node.operator))
+          return;
+        if (
+          path.node.operator === "+" &&
+          (t.isStringLiteral(path.node.left) ||
+            t.isStringLiteral(path.node.right) ||
+            t.isTemplateLiteral(path.node.left) ||
+            t.isTemplateLiteral(path.node.right))
+        )
           return;
         for (const operand of [path.node.left, path.node.right]) {
           if (!isUncheckedNumericParse(operand)) continue;

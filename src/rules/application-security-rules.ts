@@ -173,6 +173,55 @@ function objectValue(
   return null;
 }
 
+function isDevOnlyCondition(node: t.Expression): boolean {
+  if (t.isIdentifier(node, { name: "__DEV__" })) return true;
+  if (
+    t.isMemberExpression(node) &&
+    t.isIdentifier(node.property, { name: "DEV" })
+  )
+    return true;
+  if (
+    t.isLogicalExpression(node) &&
+    node.operator === "&&" &&
+    (isDevOnlyCondition(node.left) || isDevOnlyCondition(node.right))
+  )
+    return true;
+  if (t.isBinaryExpression(node)) {
+    const text =
+      t.isMemberExpression(node.left) &&
+      t.isIdentifier(node.left.property, { name: "NODE_ENV" });
+    if (
+      text &&
+      (((node.operator === "!==" || node.operator === "!=") &&
+        t.isStringLiteral(node.right, { value: "production" })) ||
+        ((node.operator === "===" || node.operator === "==") &&
+          t.isStringLiteral(node.right, { value: "development" })))
+    )
+      return true;
+  }
+  return false;
+}
+
+function isDevOnlyGuarded(path: NodePath<t.CallExpression>): boolean {
+  return Boolean(
+    path.findParent((parent) => {
+      if (parent.isIfStatement()) {
+        return (
+          isDevOnlyCondition(parent.node.test) &&
+          parent.get("consequent").isAncestor(path)
+        );
+      }
+      if (parent.isLogicalExpression() && parent.node.operator === "&&") {
+        return (
+          isDevOnlyCondition(parent.node.left) &&
+          parent.get("right").isAncestor(path)
+        );
+      }
+      return false;
+    }),
+  );
+}
+
 export const SensitiveLoggingRule: VerificationRule = {
   id: "SEC-013",
   name: "Sensitive Data in Logs",
@@ -191,6 +240,7 @@ export const SensitiveLoggingRule: VerificationRule = {
           )
         )
           return;
+        if (isDevOnlyGuarded(path)) return;
         if (
           !path.node.arguments.some(
             (argument) =>

@@ -96,7 +96,7 @@ export async function generateTestsForFile(
     : [];
 
   // 5. Synthesize mocks from file imports
-  const mocks = synthesizeMocks(ast, framework);
+  const mocks = synthesizeMocks(ast, framework, projectRoot);
 
   // 6. Execute test generation strategies
   const context: StrategyContext = {

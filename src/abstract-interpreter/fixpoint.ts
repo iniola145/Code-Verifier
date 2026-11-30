@@ -3,6 +3,7 @@ import {
   CFG,
   CFGNode,
   MemoryAbstractState,
+  NullabilityValue,
   TaintValue,
   VariableAbstractState,
 } from "../types/verifier";
@@ -32,6 +33,7 @@ export class AbstractInterpreter {
       FunctionSummary
     > = new Map(),
     private readonly symbols: SymbolTable = new SymbolTable(),
+    private readonly inferredNullability?: Map<string, NullabilityValue>,
   ) {}
   /**
    * Runs the worklist fixed-point algorithm on a Control Flow Graph.
@@ -215,7 +217,13 @@ export class AbstractInterpreter {
     id: t.Identifier,
     state: MemoryAbstractState,
   ): void {
-    const nul = annotationNullability(id.typeAnnotation);
+    let nul = annotationNullability(id.typeAnnotation);
+    if (!nul && this.inferredNullability && id.loc) {
+      nul =
+        this.inferredNullability.get(
+          `${id.name}:${id.loc.start.line}:${id.loc.start.column}`,
+        ) ?? null;
+    }
     if (nul !== "Nullable" && nul !== "Null" && nul !== "Undefined") return;
     const key = this.symbols.key(id);
     const current = MemoryState.get(state, key);
@@ -513,8 +521,10 @@ export class AbstractInterpreter {
     }
 
     if (t.isConditionalExpression(expr)) {
-      const consequent = this.abstractValueOf(expr.consequent, state);
-      const alternate = this.abstractValueOf(expr.alternate, state);
+      const trueState = refineState(state, expr.test, true, this.symbols);
+      const falseState = refineState(state, expr.test, false, this.symbols);
+      const consequent = this.abstractValueOf(expr.consequent, trueState);
+      const alternate = this.abstractValueOf(expr.alternate, falseState);
       MemoryState.set(state, varName, {
         nullability: NullabilityDomain.join(
           consequent.nullability,
@@ -694,6 +704,19 @@ export class AbstractInterpreter {
       t.isArrayExpression(expr)
     ) {
       return { nullability: "NonNull", taint: TaintDomain.CLEAN };
+    }
+    if (t.isConditionalExpression(expr)) {
+      const trueState = refineState(state, expr.test, true, this.symbols);
+      const falseState = refineState(state, expr.test, false, this.symbols);
+      const consequent = this.abstractValueOf(expr.consequent, trueState);
+      const alternate = this.abstractValueOf(expr.alternate, falseState);
+      return {
+        nullability: NullabilityDomain.join(
+          consequent.nullability,
+          alternate.nullability,
+        ),
+        taint: TaintDomain.join(consequent.taint, alternate.taint),
+      };
     }
     return { nullability: "Top", taint: this.extractTaint(expr, state) };
   }

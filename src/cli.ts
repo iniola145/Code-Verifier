@@ -867,13 +867,21 @@ Examples:
         : allFiles;
       // No early exit when files is empty: mobile/deployment config scanners
       // below may still produce results for config-only targets.
+      const hasDirectoryTarget = targets.some(
+        (t) => fs.existsSync(t) && fs.statSync(t).isDirectory(),
+      );
       verifier = new CodeVerifier({
         enableAbstractInterpretation: !disableAI,
         disabledRules: [...config.disable, ...cliDisable],
         severityOverrides: config.severities,
         projectSummaryIndex: ProjectSummaryIndex.fromFiles(allFiles),
-        semanticAnalysisIndex: SemanticAnalysisIndex.fromFiles(allFiles),
-        importGraphIndex: ImportGraphIndex.fromFiles(allFiles, projectRoot),
+        semanticAnalysisIndex: SemanticAnalysisIndex.fromFiles(
+          allFiles,
+          projectRoot,
+        ),
+        importGraphIndex: hasDirectoryTarget
+          ? ImportGraphIndex.fromFiles(allFiles, projectRoot)
+          : undefined,
         projectUiIndex: ProjectUiIndex.fromFiles(allFiles),
         baselineFingerprints,
         failOn,

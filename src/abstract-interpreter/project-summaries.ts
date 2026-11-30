@@ -2,7 +2,7 @@ import * as path from "path";
 import * as fs from "fs";
 import * as t from "@babel/types";
 import ts from "typescript";
-import { parseSourceCode } from "../parser/ast";
+import { parseFileCached } from "../parser/ast";
 import { buildFunctionSummaries, FunctionSummary } from "./function-summaries";
 
 interface ModuleSummary {
@@ -118,14 +118,11 @@ export class ProjectSummaryIndex {
 
   private indexFile(filePath: string): void {
     try {
-      const parsed = parseSourceCode(
-        fs.readFileSync(filePath, "utf8"),
-        filePath,
-      );
+      const parsed = parseFileCached(filePath);
+      const code = parsed.code;
       const local = buildFunctionSummaries(parsed.ast);
       const exported = new Map<string, FunctionSummary>();
       const behaviors = new Map<string, ProjectFunctionBehavior>();
-      const code = fs.readFileSync(filePath, "utf8");
       const localBehaviors = collectFunctionBehaviors(parsed.ast, code);
       for (const statement of parsed.ast.program.body) {
         if (t.isExportNamedDeclaration(statement)) {
