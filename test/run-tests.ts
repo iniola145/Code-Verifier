@@ -5945,6 +5945,132 @@ export function BuggyCard() {
       "MCP default server exposes 2 core tools and verifies workspace code cleanly",
     );
 
+    // 10. Parameter decorators (NestJS/Angular) & CWE taint/allowlist upgrades
+    const nestResult = await verifier.verifyCode(
+      `
+      @Controller('users')
+      export class UsersController {
+        @Get(':id')
+        findOne(@Req() req: any, @Param('id') id: string) {
+          return { id, path: req.path };
+        }
+      }
+      `,
+      "users.controller.ts",
+    );
+    assert(
+      nestResult.status === "PASSED" &&
+        !nestResult.diagnostics.some((d) => d.ruleId === "PARSE-001"),
+      "Parameter decorators (@Req, @Param) parse cleanly with decorators-legacy",
+    );
+
+    await expectFinding(
+      `import * as childProcess from 'child_process';
+      export function run(req: any) {
+        const [data] = String(req.params.id).split(',');
+        childProcess.spawn('echo ' + data, { shell: true });
+      }`,
+      "SEC-007",
+      "Detects command injection via split() destructuring into spawn({ shell: true })",
+    );
+    await expectNoFinding(
+      `import * as childProcess from 'child_process';
+      export function run(req: any, res: any) {
+        const [data] = String(req.params.id).split(',');
+        if (!/^(asc|desc)$/.test(String(data))) { res.status(400).end(); return; }
+        childProcess.spawn('echo ' + data, { shell: true });
+      }`,
+      "SEC-007",
+      "Anchored regex allowlist guard clears SEC-007 on spawn({ shell: true })",
+    );
+    await expectFinding(
+      `export function find(req: any, appDb: any) {
+        const data = (req.headers['x-name'] as string) || '';
+        return appDb.prepare("SELECT * FROM users WHERE name = '" + data + "'").all();
+      }`,
+      "SEC-008",
+      "Detects SQL injection in better-sqlite3 db.prepare(...)",
+    );
+    await expectNoFinding(
+      `export function find(req: any, db: any) {
+        const userInput = req.headers.authorization;
+        return db.query({ text: 'SELECT * FROM users WHERE id = $1', values: [userInput] });
+      }`,
+      "SEC-008",
+      "Parameterized query config object is clean for SEC-008",
+    );
+    await expectFinding(
+      `import * as childProcess from "child_process";
+      import * as nodeUtil from "util";
+      @Controller("api")
+      export class ApiController {
+        @Post("run")
+        run(@Body("field") field: string) {
+          const data = nodeUtil.format("%s", field || "");
+          childProcess.exec("echo " + data);
+        }
+      }`,
+      "SEC-007",
+      "Detects command injection from NestJS @Body() parameter through util.format",
+    );
+    await expectFinding(
+      `import * as childProcess from "child_process";
+      export function handler(req: any) {
+        const userInput = String(req.query.q || "");
+        let data: string;
+        try { data = JSON.parse(userInput).value || userInput; }
+        catch { data = userInput; }
+        childProcess.exec("echo " + data);
+      }`,
+      "SEC-007",
+      "Propagates taint through reassigned let binding into SEC-007",
+    );
+    await expectNoFinding(
+      `export function handler(req: any, res: any) {
+        const data = (req.body as string) || "";
+        if (!/^(asc|desc|name|created)$/.test(String(data))) { res.status(400).end(); return; }
+        const processed = data;
+        eval(processed);
+      }`,
+      "SEC-004",
+      "Allowlist-guarded aliased variable is clean for SEC-004",
+    );
+    await expectFinding(
+      `export function handler(req: any, res: any) {
+        const userInput = (req.headers["user-agent"] as string) || "";
+        function normalize(value: string): string { return value.normalize("NFC"); }
+        const data = normalize(userInput);
+        res.send("<div>" + data + "</div>");
+      }`,
+      "SEC-005",
+      "Detects reflected XSS via res.send() through local passthrough helper",
+    );
+    await expectNoFinding(
+      `export function handler(req: any, res: any) {
+        const data = (req.headers["user-agent"] as string) || "";
+        if (!/^[a-zA-Z0-9 _-]+$/.test(data)) { res.status(400).end(); return; }
+        res.send("<div>" + data + "</div>");
+      }`,
+      "SEC-005",
+      "Allowlist-guarded res.send() is clean for SEC-005",
+    );
+    await expectFinding(
+      `import * as crypto from "crypto";
+      export function handler(data: string) {
+        return crypto.createHash("md5").update(data).digest("hex");
+      }`,
+      "SEC-011",
+      "Detects weak md5 hash regardless of function name",
+    );
+    await expectNoFinding(
+      `import * as crypto from "crypto";
+      export function handler(data: string) {
+        return crypto.createHash("sha256").update(data).digest("hex");
+      }`,
+      "SEC-011",
+      "SHA-256 hash is clean for SEC-011",
+    );
+
     fs.rmSync(globRoot, { recursive: true, force: true });
     fs.rmSync(aliasRoot, { recursive: true, force: true });
     fs.rmSync(expoRoot, { recursive: true, force: true });

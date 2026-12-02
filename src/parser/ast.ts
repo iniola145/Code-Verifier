@@ -56,7 +56,7 @@ const DEFAULT_PARSER_OPTIONS: ParserOptions = {
     "dynamicImport",
     "optionalChaining",
     "nullishCoalescingOperator",
-    ["decorators", { decoratorsBeforeExport: true }],
+    "decorators-legacy",
   ],
   tokens: true,
   createParenthesizedExpressions: true,

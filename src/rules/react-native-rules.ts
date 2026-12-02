@@ -11,7 +11,11 @@ import { NullabilityDomain } from "../abstract-interpreter/domain";
 import { refineState } from "../abstract-interpreter/refine";
 import { HYGIENE_RULES } from "./hygiene-rules";
 import { FRAMEWORK_SECURITY_RULES } from "./framework-security-rules";
-import { CWE_SECURITY_RULES } from "./cwe-security-rules";
+import {
+  CWE_SECURITY_RULES,
+  isUntrusted,
+  isExplicitlyGuarded,
+} from "./cwe-security-rules";
 import { APPLICATION_SECURITY_RULES } from "./application-security-rules";
 import { CORRECTNESS_RULES } from "./correctness-rules";
 import { REACT_CORRECTNESS_RULES } from "./react-correctness-rules";
@@ -1105,6 +1109,14 @@ export const EvalRule: VerificationRule = {
         const c = path.node.callee;
         const isEval = t.isIdentifier(c, { name: "eval" });
         if (!isEval) return;
+        const arg0 = path.node.arguments[0];
+        if (
+          arg0 &&
+          t.isExpression(arg0) &&
+          isExplicitlyGuarded(arg0, path)
+        ) {
+          return;
+        }
 
         const loc = nodeToLocation(path.node);
         ctx.report({
@@ -1128,6 +1140,14 @@ export const EvalRule: VerificationRule = {
       },
       NewExpression(path) {
         if (!t.isIdentifier(path.node.callee, { name: "Function" })) return;
+        const bodyArg = path.node.arguments[path.node.arguments.length - 1];
+        if (
+          bodyArg &&
+          t.isExpression(bodyArg) &&
+          isExplicitlyGuarded(bodyArg, path)
+        ) {
+          return;
+        }
         const loc = nodeToLocation(path.node);
         ctx.report({
           id: `${ctx.filePath}:${loc.start.line}:${loc.start.column}:SEC-004`,
@@ -1216,6 +1236,63 @@ export const DangerousInnerHTMLRule: VerificationRule = {
               "Sanitize the HTML with DOMPurify before injecting, or render as text content.",
             llmPromptHint:
               "Sanitize the value passed to dangerouslySetInnerHTML (e.g. DOMPurify.sanitize) or render it as escaped text.",
+          },
+        });
+      },
+      CallExpression(path) {
+        const callee = path.node.callee;
+        if (
+          !t.isMemberExpression(callee) ||
+          callee.computed ||
+          !t.isIdentifier(callee.property) ||
+          !["send", "write", "end"].includes(callee.property.name)
+        ) {
+          return;
+        }
+        const recv = callee.object;
+        if (
+          !(
+            t.isIdentifier(recv) &&
+            /^(res|response|reply)$/i.test(recv.name)
+          ) &&
+          !(
+            t.isCallExpression(recv) &&
+            t.isMemberExpression(recv.callee) &&
+            t.isIdentifier(recv.callee.object) &&
+            /^(res|response|reply)$/i.test(recv.callee.object.name)
+          )
+        ) {
+          return;
+        }
+        const arg0 = path.node.arguments[0];
+        if (
+          !arg0 ||
+          !t.isExpression(arg0) ||
+          t.isObjectExpression(arg0) ||
+          t.isArrayExpression(arg0) ||
+          isSafeHtmlValue(arg0, path) ||
+          !isUntrusted(arg0, path)
+        ) {
+          return;
+        }
+        const loc = nodeToLocation(path.node);
+        ctx.report({
+          id: `${ctx.filePath}:${loc.start.line}:${loc.start.column}:SEC-005`,
+          ruleId: "SEC-005",
+          cweId: "CWE-79",
+          category: "SECURITY",
+          severity: "HIGH",
+          message:
+            "Externally controlled input is written directly to an HTTP response body (reflected XSS).",
+          explanation:
+            "Writing unsanitized user input directly to res.send()/res.write()/res.end() allows attacker-supplied HTML/JavaScript to execute in the victim's browser.",
+          loc,
+          codeSnippet: extractCodeSnippet(ctx.lines, loc),
+          remediation: {
+            summary:
+              "HTML-escape or sanitize untrusted values before rendering, or return structured JSON via res.json().",
+            llmPromptHint:
+              "Escape untrusted strings before writing to the HTTP response or return JSON via res.json().",
           },
         });
       },

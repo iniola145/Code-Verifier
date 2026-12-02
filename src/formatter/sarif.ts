@@ -126,6 +126,7 @@ function toSarifResult(diag: Diagnostic, filePath: string) {
     level: SEVERITY_TO_SARIF_LEVEL[diag.severity] ?? "note",
     message: { text: diag.message },
     properties: {
+      ...(diag.cweId ? { tags: [diag.cweId] } : {}),
       severity: diag.severity,
       confidence: diag.confidence,
       category: diag.category,
