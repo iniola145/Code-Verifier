@@ -32,6 +32,7 @@ import { RACE_CONDITION_RULES } from "./race-condition-rules";
 import { SERVER_STATE_RULES } from "./server-state-rules";
 import { FORM_STYLE_RULES } from "./form-style-rules";
 import { COMPONENT_CONTRACT_RULES } from "./component-contract-rules";
+import { ANGULAR_RULES } from "./angular-rules";
 import { IDEMPOTENCY_RULES } from "./idempotency-rules";
 import { REACT_ECOSYSTEM_RULES } from "./react-ecosystem-rules";
 
@@ -1442,5 +1443,6 @@ export const ALL_RULES: VerificationRule[] = [
   ...COMPONENT_CONTRACT_RULES,
   ...IDEMPOTENCY_RULES,
   ...REACT_ECOSYSTEM_RULES,
+  ...ANGULAR_RULES,
   ...HYGIENE_RULES,
 ];

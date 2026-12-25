@@ -23,6 +23,7 @@ import {
   writeBaseline,
 } from "../src/baseline";
 import { loadConfig } from "../src/config";
+import { getTestContextForFile } from "../src/test-gen/test-context";
 import * as fs from "fs";
 import * as os from "os";
 import { execSync, spawnSync } from "child_process";
@@ -6070,6 +6071,412 @@ export function BuggyCard() {
       "SEC-011",
       "SHA-256 hash is clean for SEC-011",
     );
+
+    // — Angular Phase 1 Support —
+    await expectFinding(
+      `import { Component, OnInit } from "@angular/core";
+      @Component({ selector: "app-feed", template: "" })
+      export class FeedComponent implements OnInit {
+        constructor(private stream$: any) {}
+        ngOnInit() {
+          this.stream$.subscribe((v: any) => console.log(v));
+        }
+      }`,
+      "NG-MEM-001",
+      "Detects unsubscribed RxJS .subscribe() in Angular @Component",
+    );
+    await expectNoFinding(
+      `import { Component, DestroyRef, inject, OnInit } from "@angular/core";
+      import { takeUntilDestroyed } from "@angular/core/rxjs-interop";
+      @Component({ selector: "app-feed", template: "" })
+      export class FeedComponent implements OnInit {
+        private destroyRef = inject(DestroyRef);
+        constructor(private stream$: any, private http: any) {}
+        ngOnInit() {
+          this.stream$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(() => {});
+          this.http.get("/api/items").subscribe(() => {});
+        }
+      }`,
+      "NG-MEM-001",
+      "takeUntilDestroyed() and finite HttpClient observables are clean for NG-MEM-001",
+    );
+    await expectFinding(
+      `import { Component } from "@angular/core";
+      @Component({ selector: "app-user", template: "" })
+      export class UserComponent {
+        load(route$: any, api: any) {
+          route$.subscribe((id: string) => {
+            api.fetchUser(id).subscribe((u: any) => console.log(u));
+          });
+        }
+      }`,
+      "NG-RX-001",
+      "Detects nested RxJS .subscribe() inside .subscribe()",
+    );
+    await expectFinding(
+      `import { Component } from "@angular/core";
+      @Component({ selector: "app-bio", template: "" })
+      export class BioComponent {
+        constructor(private sanitizer: any) {}
+        renderBio(rawHtml: string) {
+          return this.sanitizer.bypassSecurityTrustHtml(rawHtml);
+        }
+      }`,
+      "NG-SEC-001",
+      "Detects unsafe DomSanitizer.bypassSecurityTrustHtml() with dynamic input",
+    );
+    await expectNoFinding(
+      `import { Component } from "@angular/core";
+      import DOMPurify from "dompurify";
+      @Component({ selector: "app-bio", template: "" })
+      export class BioComponent {
+        constructor(private sanitizer: any) {}
+        renderBio(rawHtml: string) {
+          return this.sanitizer.bypassSecurityTrustHtml(DOMPurify.sanitize(rawHtml));
+        }
+      }`,
+      "NG-SEC-001",
+      "DOMPurify-sanitized bypassSecurityTrustHtml is clean for NG-SEC-001",
+    );
+    await expectFinding(
+      `import { Component, computed, signal } from "@angular/core";
+      @Component({ selector: "app-cart", template: "" })
+      export class CartComponent {
+        count = signal(0);
+        total = signal(0);
+        doubled = computed(() => {
+          this.total.set(this.count() * 2);
+          return this.count() * 2;
+        });
+      }`,
+      "NG-SIG-001",
+      "Detects signal .set() inside Angular computed()",
+    );
+    await expectNoFinding(
+      `import { Component, computed, signal } from "@angular/core";
+      @Component({ selector: "app-cart", template: "" })
+      export class CartComponent {
+        count = signal(1);
+        index = computed(() => {
+          const map = new Map<string, number>();
+          map.set("count", this.count());
+          return map;
+        });
+      }`,
+      "NG-SIG-001",
+      "Map.set() inside Angular computed() is not flagged by NG-SIG-001",
+    );
+    await expectFinding(
+      `import { Component, Input } from "@angular/core";
+      @Component({ selector: "app-badge", template: "" })
+      export class BadgeComponent {
+        @Input() label = "";
+        reset() {
+          this.label = "default";
+        }
+      }`,
+      "NG-SIG-002",
+      "Detects direct mutation of @Input() property in Angular @Component",
+    );
+    await expectFinding(
+      `import { Component, AfterViewChecked } from "@angular/core";
+      @Component({ selector: "app-grid", template: "" })
+      export class GridComponent implements AfterViewChecked {
+        constructor(private http: any) {}
+        ngAfterViewChecked() {
+          this.http.get("/api/stats").subscribe(() => {});
+        }
+      }`,
+      "NG-LIFE-001",
+      "Detects HTTP/subscribe side effect inside ngAfterViewChecked()",
+    );
+    await expectFinding(
+      `import { Component } from "@angular/core";
+      @Component({ selector: "app-panel", template: "" })
+      export class PanelComponent {
+        focus() {
+          const el = document.querySelector(".panel");
+          if (el) el.innerHTML = "<span>hi</span>";
+        }
+      }`,
+      "NG-PERF-001",
+      "Detects direct document.querySelector and innerHTML in Angular @Component",
+    );
+    await expectNoFinding(
+      `export function subscribePlain(a$: any, b$: any) {
+        a$.subscribe(() => { b$.subscribe(() => {}); });
+      }`,
+      "NG-RX-001",
+      "Angular-only rules do not fire on non-Angular TypeScript files",
+    );
+    {
+      const ngCompCtx = await getTestContextForFile(
+        "/tmp/user-card.component.ts",
+        `import { Component, Input } from "@angular/core";
+        @Component({ selector: "app-user-card", template: "" })
+        export class UserCardComponent {
+          @Input() name = "";
+        }`,
+      );
+      assert(
+        ngCompCtx.moduleClassification === "component" &&
+          ngCompCtx.testFilePath.endsWith(".spec.ts") &&
+          ngCompCtx.guidelines.some((g) => g.includes("TestBed")),
+        "getTestContextForFile recognizes Angular @Component with .spec.ts and TestBed guidelines",
+      );
+
+      const ngSvcCtx = await getTestContextForFile(
+        "/tmp/users.service.ts",
+        `import { Injectable } from "@angular/core";
+        @Injectable({ providedIn: "root" })
+        export class UsersService {
+          constructor(private http: any) {}
+          listUsers() {
+            return this.http.get("/api/users");
+          }
+        }`,
+      );
+      assert(
+        ngSvcCtx.moduleClassification === "service" &&
+          ngSvcCtx.testFilePath.endsWith(".spec.ts") &&
+          ngSvcCtx.exports[0]?.methods.find((m) => m.name === "listUsers")
+            ?.apiEndpoint === "/api/users" &&
+          ngSvcCtx.guidelines.some((g) => g.includes("HttpTestingController")),
+        "getTestContextForFile recognizes Angular @Injectable service, HttpClient endpoint, and HttpTestingController guidelines",
+      );
+    }
+
+    // — Angular Phase 2: Template Rules —
+    await expectFinding(
+      `import { Component } from "@angular/core";
+      @Component({
+        selector: "app-list",
+        template: \`<ul><li *ngFor="let item of items">{{ item.name }}</li></ul>\`
+      })
+      export class ListComponent { items: any[] = []; }`,
+      "NG-TPL-001",
+      "Detects *ngFor without trackBy in inline Angular template",
+    );
+    await expectNoFinding(
+      `import { Component } from "@angular/core";
+      @Component({
+        selector: "app-list",
+        template: \`
+          <ul><li *ngFor="let item of items; trackBy: trackById">{{ item.name }}</li></ul>
+          @for (item of items; track item.id) { <span>{{ item.name }}</span> }
+        \`
+      })
+      export class ListComponent { items: any[] = []; trackById(_i: number, x: any) { return x.id; } }`,
+      "NG-TPL-001",
+      "*ngFor with trackBy and @for with track are clean for NG-TPL-001",
+    );
+    await expectFinding(
+      `import { Component } from "@angular/core";
+      @Component({
+        selector: "app-price",
+        template: \`<span>{{ formatPrice(amount) }}</span>\`
+      })
+      export class PriceComponent {
+        amount = 10;
+        formatPrice(n: number) { return "$" + n; }
+      }`,
+      "NG-TPL-002",
+      "Detects component method call in Angular template under default change detection",
+    );
+    await expectNoFinding(
+      `import { Component, signal } from "@angular/core";
+      @Component({
+        selector: "app-counter",
+        template: \`<span>{{ count() }}</span>\`
+      })
+      export class CounterComponent {
+        count = signal(0);
+      }`,
+      "NG-TPL-002",
+      "Angular signal reads in template are clean for NG-TPL-002",
+    );
+    await expectNoFinding(
+      `import { ChangeDetectionStrategy, Component } from "@angular/core";
+      @Component({
+        selector: "app-price",
+        changeDetection: ChangeDetectionStrategy.OnPush,
+        template: \`<span>{{ formatPrice(amount) }}</span>\`
+      })
+      export class PriceComponent {
+        amount = 10;
+        formatPrice(n: number) { return "$" + n; }
+      }`,
+      "NG-TPL-002",
+      "OnPush component method calls in template are clean for NG-TPL-002",
+    );
+    await expectFinding(
+      `import { Component } from "@angular/core";
+      @Component({
+        selector: "app-raw",
+        template: \`<div [outerHTML]="rawMarkup"></div>\`
+      })
+      export class RawComponent { rawMarkup = ""; }`,
+      "NG-TPL-003",
+      "Detects dynamic [outerHTML] binding in Angular template",
+    );
+    await expectFinding(
+      `import { Component } from "@angular/core";
+      @Component({
+        selector: "app-bio",
+        template: \`<div [innerHTML]="trustedBio"></div>\`
+      })
+      export class BioComponent {
+        trustedBio: any;
+        constructor(private sanitizer: any) {
+          this.trustedBio = this.sanitizer.bypassSecurityTrustHtml("<b>hi</b>");
+        }
+      }`,
+      "NG-TPL-003",
+      "Detects [innerHTML] bound to DomSanitizer.bypassSecurityTrust* member",
+    );
+    await expectNoFinding(
+      `import { Component } from "@angular/core";
+      @Component({
+        selector: "app-bio",
+        template: \`<div [innerHTML]="userBio"></div>\`
+      })
+      export class BioComponent { userBio = ""; }`,
+      "NG-TPL-003",
+      "Standard Angular-sanitized [innerHTML] binding is clean for NG-TPL-003",
+    );
+    await expectFinding(
+      `import { Component } from "@angular/core";
+      @Component({
+        selector: "app-link",
+        template: \`<a href="https://example.com" target="_blank">External</a>\`
+      })
+      export class LinkComponent {}`,
+      "NG-TPL-004",
+      'Detects <a target="_blank"> without rel="noopener" in Angular template',
+    );
+    await expectNoFinding(
+      `import { Component } from "@angular/core";
+      @Component({
+        selector: "app-link",
+        template: \`<a href="https://example.com" target="_blank" rel="noopener noreferrer">External</a>\`
+      })
+      export class LinkComponent {}`,
+      "NG-TPL-004",
+      'Anchor with rel="noopener noreferrer" is clean for NG-TPL-004',
+    );
+    {
+      const ngTplDir = fs.mkdtempSync(path.join(os.tmpdir(), "cv-ng-tpl-"));
+      try {
+        const htmlFile = path.join(ngTplDir, "orders.component.html");
+        const tsFile = path.join(ngTplDir, "orders.component.ts");
+        const missingTsFile = path.join(ngTplDir, "broken.component.ts");
+        fs.writeFileSync(
+          htmlFile,
+          `<ul>\n  <li *ngFor="let o of orders"><a href="https://example.com" target="_blank">{{ o.id }}</a></li>\n</ul>\n`,
+        );
+        fs.writeFileSync(
+          tsFile,
+          `import { Component } from "@angular/core";
+          @Component({
+            selector: "app-orders",
+            templateUrl: "./orders.component.html"
+          })
+          export class OrdersComponent { orders: any[] = []; }`,
+        );
+        fs.writeFileSync(
+          missingTsFile,
+          `import { Component } from "@angular/core";
+          @Component({
+            selector: "app-broken",
+            templateUrl: "./does-not-exist.component.html"
+          })
+          export class BrokenComponent {}`,
+        );
+
+        const extVerifier = new CodeVerifier({ projectRoot: ngTplDir });
+        const extRes = await extVerifier.verifyFile(tsFile);
+        assert(
+          extRes.diagnostics.some(
+            (d) =>
+              d.ruleId === "NG-TPL-001" &&
+              d.message.includes("orders.component.html:2"),
+          ) &&
+            extRes.diagnostics.some(
+              (d) =>
+                d.ruleId === "NG-TPL-004" &&
+                d.message.includes("orders.component.html:2"),
+            ),
+          "Resolves external templateUrl HTML file and reports NG-TPL-001 & NG-TPL-004 with template line",
+        );
+
+        const missingRes = await extVerifier.verifyFile(missingTsFile);
+        assert(
+          missingRes.diagnostics.some((d) => d.ruleId === "NG-TPL-005"),
+          "Detects missing external templateUrl file with NG-TPL-005",
+        );
+      } finally {
+        fs.rmSync(ngTplDir, { recursive: true, force: true });
+      }
+    }
+    await expectNoFinding(
+      `import { Component, signal } from "@angular/core";
+      @Component({
+        selector: "app-accounts",
+        template: \`@for (account of accounts(); track account.id; let i = $index) { <div>{{ account.id }}</div> }\`
+      })
+      export class AccountsComponent { accounts = signal([{ id: 1 }]); }`,
+      "NG-TPL-001",
+      "@for with nested signal call accounts() and track expression is clean for NG-TPL-001",
+    );
+    await expectNoFinding(
+      `export class TableFilter {
+        filter() { return []; }
+        run() { return this.filter(); }
+      }`,
+      "LOGIC-002-CRASH",
+      "Zero-argument .filter() call does not crash LOGIC-002",
+    );
+    await expectNoFinding(
+      `import { Component } from "@angular/core";
+      @Component({ selector: "app-login", template: "" })
+      export class LoginComponent {
+        constructor(private apiService: any, private backendSrv: any) {}
+        submit() {
+          this.apiService.performLogin({}).subscribe(() => {});
+          this.backendSrv.getEnvironments().subscribe(() => {});
+        }
+      }`,
+      "NG-MEM-001",
+      "One-shot Angular API service wrapper calls are clean for NG-MEM-001",
+    );
+    await expectFinding(
+      `import { Component, OnInit } from "@angular/core";
+      @Component({ selector: "app-root", template: "" })
+      export class AppComponent implements OnInit {
+        constructor(private router: any) {}
+        ngOnInit() {
+          this.router.events.subscribe(() => {});
+        }
+      }`,
+      "NG-MEM-001",
+      "Long-lived router.events.subscribe() is still flagged by NG-MEM-001",
+    );
+    {
+      const hybridVerifier = new CodeVerifier();
+      const hybridRes = await hybridVerifier.verifyCode(
+        `import { Component } from "@angular/core";
+        import { createRoot } from "react-dom/client";
+        @Component({ selector: "app-liveness", template: "" })
+        export class LivenessComponent {
+          mount(el: HTMLElement) { return createRoot(el); }
+        }`,
+        "src/app/pages/liveness/liveness.ts",
+      );
+      assert(
+        !hybridRes.diagnostics.some((d) => d.ruleId === "NAV-001"),
+        "Angular component embedding a React widget under src/app/ does not trigger Expo NAV-001",
+      );
+    }
 
     fs.rmSync(globRoot, { recursive: true, force: true });
     fs.rmSync(aliasRoot, { recursive: true, force: true });

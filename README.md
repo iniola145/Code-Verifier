@@ -1,6 +1,6 @@
 # Code Verifier
 
-A static verification and security engine for **React, React Native, Expo, and TypeScript**, built for LLM coding agents and CI gates. It combines Babel AST pattern rules, formal abstract interpretation, and TypeScript semantic analysis to catch real runtime bugs without noisy dashboards.
+A static verification and security engine for **React, React Native, Expo, Angular, and TypeScript**, built for LLM coding agents and CI gates. It combines Babel AST pattern rules, formal abstract interpretation, and TypeScript semantic analysis to catch real runtime bugs without noisy dashboards.
 
 ---
 
@@ -93,6 +93,7 @@ Launch with `npx -y code-verifier mcp --experimental` to enable beta workflows:
 ### Frameworks & Libraries
 - **React** (including **React 19** migration, hook rules, render-phase ref checks, and Fast Refresh rules)
 - **React Native & Expo** (AsyncStorage, WebView security, `FlatList`, `Animated`, `PanResponder`, Expo Router, `Podfile.lock` native autolinking, and Android/iOS mobile config)
+- **Angular** (RxJS subscription leaks, nested `.subscribe()`, `DomSanitizer` bypass XSS, Signals & `@Input()` mutation checks, change-detection lifecycle hooks, inline/external HTML template rules, and `TestBed`/`HttpTestingController` test context)
 - **TanStack Query / React Query** (query keys, infinite pagination, cache invalidation, mutation idempotency)
 - **HTTP & Validation** (`fetch`, `axios`, Zod-style schema validation)
 - **Node / Web Backend APIs** (Express-style route auth, SQL/command/path/SSRF injection, JWT verification, cookies, CORS, error leakage)
@@ -102,7 +103,7 @@ Launch with `npx -y code-verifier mcp --experimental` to enable beta workflows:
 
 ## Rule Categories Summary
 
-Code Verifier ships **140** registry rules (plus project-wide `HYG-004` dead-file detection). See [docs/RULES.md](docs/RULES.md) for the complete rule table, or run `npx code-verifier --list-rules`.
+Code Verifier ships **152** registry rules (plus project-wide `HYG-004` dead-file detection). See [docs/RULES.md](docs/RULES.md) for the complete rule table, or run `npx code-verifier --list-rules`.
 
 - **Security & Injection (`SEC-*`, `RN-SEC-*`, `WEB-*`, `NET-*`, `AUTH-*`)**: Hardcoded secrets, `eval()`, `dangerouslySetInnerHTML`, SQL/command/path injection, SSRF, prototype pollution, insecure cookies/CORS, unverified JWTs, AsyncStorage/localStorage leaks, and WebView XSS/TLS misconfigurations.
 - **React & React 19 (`REACT-*`)**: Conditional hooks, infinite `useEffect` loops, unstable hook dependencies (`REACT-025`), nested component definitions (`REACT-026`), missing effect cleanups, stale closures, render-phase ref access (`REACT-007`), Fast Refresh hazards (`REACT-020`), and removed React 19 APIs (`REACT-009`–`019`).
@@ -110,6 +111,7 @@ Code Verifier ships **140** registry rules (plus project-wide `HYG-004` dead-fil
 - **Idempotency, Async Races & Server State (`IDEM-*`, `RACE-*`, `QUERY-*`, `MUTATION-*`, `OFFLINE-*`, `STATE-*`)**: Per-call/render/leaked idempotency keys (`IDEM-001`–`004`), optimistic financial mutation guards (`MUTATION-003`), Zustand unmemoized selectors (`STATE-002`), disconnected `AbortController`s, stale async overwrites, unawaited cache invalidations, incomplete React Query keys/pagination, and stuck loading/ref locks (`STATE-001`).
 - **Forms, Services & Component Contracts (`FORM-*`, `SERVICE-*`, `COMP-*`, `STYLE-*`)**: Unvalidated schema-backed forms, silent submit returns, unparsed API responses, missing upload size bounds, missing required props, and undefined CSS/style keys.
 - **React Native, Expo & Mobile Config (`RN-COR-*`, `RN-REA-*`, `MOB-*`, `NAV-*`, `NAT-001`)**: Raw number/string JSX short-circuit crashes (`RN-COR-005`), Reanimated worklet/SharedValue safety (`RN-REA-001`–`002`), `FlatList` index keys, `Animated` `useNativeDriver` mismatches, Expo Router route exports & static route validation (`NAV-001`–`002`), `Podfile.lock` autolinking drift, and Android/iOS manifest/plist security checks.
+- **Angular & Templates (`NG-*`)**: Unsubscribed RxJS streams (`NG-MEM-001`), nested `.subscribe()` (`NG-RX-001`), `DomSanitizer.bypassSecurityTrust*` XSS (`NG-SEC-001`), Signal writes in `computed()` (`NG-SIG-001`), `@Input()` mutations (`NG-SIG-002`), change-detection hook side effects (`NG-LIFE-001`), direct DOM queries (`NG-PERF-001`), and inline/external HTML template checks (`NG-TPL-001`–`005`).
 - **Reliability, Logic & Hygiene (`LOGIC-*`, `ASYNC-*`, `REL-*`, `HYG-*`, `API-*`, `SUP-*`, `IAC-*`, `TEST-001`)**: Unreachable code, NaN comparisons, empty catch blocks, `finally` control-flow overrides, unused imports/files, API error leaks, GitHub Actions/Docker/K8s/Terraform hardening, and React test anti-patterns.
 
 ---

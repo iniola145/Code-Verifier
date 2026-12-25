@@ -1,7 +1,7 @@
 {
   "name": "code-verifier",
-  "version": "0.1.1",
-  "description": "Static Application Security Testing (SAST) and Abstract Interpretation engine for React, React Native, Expo, and TypeScript",
+  "version": "0.2.0",
+  "description": "Static Application Security Testing (SAST) and Abstract Interpretation engine for React, React Native, Expo, Angular, and TypeScript",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
@@ -34,6 +34,7 @@
     "abstract-interpretation",
     "react-native",
     "expo",
+    "angular",
     "security",
     "llm-tools",
     "code-verifier"

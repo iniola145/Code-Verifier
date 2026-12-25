@@ -10,6 +10,7 @@ import { SemanticAnalysisIndex } from "../semantic-analysis";
 import {
   detectFramework,
   findProjectRoot,
+  isAngularProject,
   isReactNativeProject,
   detectDomEnvironment,
 } from "./detect-framework";
@@ -100,6 +101,8 @@ export async function getTestContextForFile(
   let hasJsx = false;
   let isHook = false;
   let hasAxiosCreate = false;
+  let hasAngularComponent = false;
+  let hasAngularService = false;
 
   const analyzeMethodNode = (fnNode: any, name: string): MethodContract => {
     const params = (fnNode.params || []).map((p: any) => {
@@ -125,11 +128,17 @@ export async function getTestContextForFile(
         const callee = cPath.node.callee;
         if (
           t.isMemberExpression(callee) &&
-          t.isIdentifier(callee.object) &&
           t.isIdentifier(callee.property) &&
           ["get", "post", "put", "delete", "patch"].includes(callee.property.name)
         ) {
-          const objName = callee.object.name;
+          const objName = t.isIdentifier(callee.object)
+            ? callee.object.name
+            : t.isMemberExpression(callee.object) &&
+                t.isThisExpression(callee.object.object) &&
+                t.isIdentifier(callee.object.property)
+              ? callee.object.property.name
+              : "";
+          if (!objName) return;
           const isCollectionOrDom =
             /^(map|set|headers|requestHeaders|responseHeaders|params|searchParams|urlSearchParams|cookies|cache|store|storage|formData|reflect|weakMap|weakSet|listeners|.*Listeners|.*Map|.*Set|.*Cache|.*Headers|localStorage|sessionStorage|document|window|console)$/i.test(
               objName,
@@ -268,6 +277,21 @@ export async function getTestContextForFile(
           methods: [analyzeMethodNode(decl, symName)],
         });
       } else if (t.isClassDeclaration(decl) && decl.id) {
+        if (Array.isArray(decl.decorators)) {
+          for (const dec of decl.decorators) {
+            const decName = t.isIdentifier(dec.expression)
+              ? dec.expression.name
+              : t.isCallExpression(dec.expression) &&
+                  t.isIdentifier(dec.expression.callee)
+                ? dec.expression.callee.name
+                : null;
+            if (decName === "Component" || decName === "Directive") {
+              hasAngularComponent = true;
+            } else if (decName === "Injectable") {
+              hasAngularService = true;
+            }
+          }
+        }
         const methods: MethodContract[] = [];
         for (const item of decl.body.body) {
           if (t.isClassMethod(item) && t.isIdentifier(item.key)) {
@@ -315,14 +339,19 @@ export async function getTestContextForFile(
   });
 
   // 4. Determine classification
+  const isAngular =
+    hasAngularComponent ||
+    hasAngularService ||
+    isAngularProject(projectRoot, code);
   let moduleClassification: TestContextReport["moduleClassification"] = "utility";
-  if (hasJsx) {
+  if (hasJsx || hasAngularComponent) {
     moduleClassification = "component";
   } else if (isHook) {
     moduleClassification = "hook";
   } else if (hasAxiosCreate || isHttpClientWrapper(ast, resolvedPath)) {
     moduleClassification = "client";
   } else if (
+    hasAngularService ||
     exportsList.some((e) => e.methods.some((m) => Boolean(m.apiEndpoint) || Boolean(m.httpMethod))) ||
     /service/i.test(resolvedPath)
   ) {
@@ -347,7 +376,9 @@ export async function getTestContextForFile(
     };
   });
 
-  const testFilePath = resolvedPath.replace(/\.(tsx?|jsx?)$/, ".test.$1");
+  const testFilePath = isAngular
+    ? resolvedPath.replace(/\.(tsx?|jsx?)$/, ".spec.$1")
+    : resolvedPath.replace(/\.(tsx?|jsx?)$/, ".test.$1");
 
   const guidelines: string[] = [
     `Use ${framework === "vitest" ? "Vitest (import { describe, it, expect, vi, beforeEach } from 'vitest')" : "Jest"}.`,
@@ -356,7 +387,17 @@ export async function getTestContextForFile(
 
   const isNative = isReactNativeProject(projectRoot, code);
 
-  if (moduleClassification === "service") {
+  if (isAngular && moduleClassification === "component") {
+    guidelines.push(
+      "Use Angular TestBed (TestBed.configureTestingModule / TestBed.createComponent) with ComponentFixture and fixture.detectChanges().",
+      "Provide mock services via DI providers and verify rendered DOM via fixture.nativeElement / DebugElement queries.",
+    );
+  } else if (isAngular && moduleClassification === "service") {
+    guidelines.push(
+      "Inject the Angular service via TestBed.inject(...) with provideHttpClient() and provideHttpClientTesting() / HttpTestingController.",
+      "Verify outgoing HTTP method/URL with httpTesting.expectOne(...), flush responses, and call httpTesting.verify() in afterEach.",
+    );
+  } else if (moduleClassification === "service") {
     guidelines.push("Mock all HTTP calls and verify expected URLs, payloads, and returned responses.");
     guidelines.push("Test both happy paths and server rejection/error handling with fallback messages.");
   } else if (moduleClassification === "component") {

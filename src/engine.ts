@@ -15,6 +15,7 @@ import { ImportGraphIndex } from "./unused-files";
 import { ProjectUiIndex } from "./project-ui-index";
 import { SymbolTable } from "./abstract-interpreter/symbols";
 import { REGISTERED_RULES, getRuleMetadata } from "./rules/registry";
+import { isAngularProject } from "./test-gen/detect-framework";
 import {
   Diagnostic,
   VerificationResult,
@@ -393,10 +394,39 @@ export class CodeVerifier {
       },
     };
 
-    // 2. Run all rules — one broken rule on an odd node shape must not lose
-    //    the other rules' findings for this file.
+    // 2. Run all applicable rules — one broken rule on an odd node shape must
+    //    not lose the other rules' findings for this file.
+    const fileIsExplicitlyAngular =
+      /from\s+['"]@angular\//.test(code) ||
+      /@(?:Component|Directive|Injectable|Pipe|NgModule)\s*\(/.test(code);
+    const fileImportsReact =
+      /from\s+['"](?:react|react-dom|react-native|expo(?:\/[^'"]*)?)['"]/.test(
+        code,
+      );
+    const isAngular =
+      fileIsExplicitlyAngular ||
+      (!fileImportsReact &&
+        isAngularProject(
+          this.projectRoot ??
+            (filePath !== "input.tsx" ? path.dirname(filePath) : undefined),
+          code,
+        ));
+    const REACT_ONLY_FRAMEWORKS = new Set(["REACT", "REACT_NATIVE", "EXPO"]);
+
     let crashedRuleCount = 0;
     for (const rule of this.rules) {
+      const meta = getRuleMetadata(rule.id);
+      if (meta && meta.frameworks.length > 0) {
+        const isAngularOnlyRule =
+          meta.frameworks.length === 1 && meta.frameworks[0] === "ANGULAR";
+        if (isAngularOnlyRule && !isAngular) continue;
+        if (
+          isAngular &&
+          meta.frameworks.every((f) => REACT_ONLY_FRAMEWORKS.has(f))
+        ) {
+          continue;
+        }
+      }
       try {
         await rule.check(context);
       } catch (err: any) {

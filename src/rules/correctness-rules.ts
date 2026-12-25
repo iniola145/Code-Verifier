@@ -109,8 +109,10 @@ export const MissingArrayCallbackReturnRule: VerificationRule = {
           return;
         const callbackPath = path.get("arguments.0");
         if (
-          !callbackPath.isArrowFunctionExpression() &&
-          !callbackPath.isFunctionExpression()
+          !callbackPath ||
+          Array.isArray(callbackPath) ||
+          (!callbackPath.isArrowFunctionExpression() &&
+            !callbackPath.isFunctionExpression())
         )
           return;
         if (

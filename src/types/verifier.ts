@@ -27,7 +27,7 @@ export type AnalysisRequirement =
   | "TYPE_INFORMATION"
   | "PROJECT_CONTEXT";
 export type SupportedFramework =
-  "TYPESCRIPT" | "REACT" | "WEB" | "REACT_NATIVE" | "EXPO";
+  "TYPESCRIPT" | "REACT" | "WEB" | "REACT_NATIVE" | "EXPO" | "ANGULAR";
 
 export interface SourceLocation {
   line: number;

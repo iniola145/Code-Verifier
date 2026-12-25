@@ -61,6 +61,45 @@ export function detectFramework(projectRoot: string): TestFramework {
 }
 
 /**
+ * Detect whether the target file or project is an Angular project.
+ */
+export function isAngularProject(projectRoot?: string, code?: string): boolean {
+  if (code) {
+    if (
+      /from\s+['"]@angular\//.test(code) ||
+      /@(?:Component|Directive|Injectable|Pipe|NgModule)\s*\(/.test(code)
+    ) {
+      return true;
+    }
+  }
+
+  if (projectRoot) {
+    const rootDir = findProjectRoot(projectRoot);
+    if (fs.existsSync(path.join(rootDir, "angular.json"))) {
+      return true;
+    }
+    const pkgPath = path.join(rootDir, "package.json");
+    if (fs.existsSync(pkgPath)) {
+      try {
+        const raw = fs.readFileSync(pkgPath, "utf-8");
+        const pkg = JSON.parse(raw);
+        const allDeps = {
+          ...(pkg.dependencies || {}),
+          ...(pkg.devDependencies || {}),
+        };
+        if (allDeps["@angular/core"]) {
+          return true;
+        }
+      } catch {
+        // Ignore parse errors
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
  * Detect whether the target is React Native vs React Web based on imports or package.json dependencies.
  */
 export function isReactNativeProject(projectRoot?: string, code?: string): boolean {

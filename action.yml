@@ -1,5 +1,5 @@
 name: Code Verifier
-description: Run Code Verifier static analysis for TypeScript, React, React Native, Expo, and deployment configuration
+description: Static analysis and abstract interpretation for TypeScript, React, React Native, Expo, and Angular
 inputs:
   targets:
     description: Comma-separated files or directories to analyze
@@ -17,9 +17,41 @@ inputs:
     description: Additional Code Verifier CLI arguments
     required: false
     default: ""
+  version:
+    description: Code Verifier npm version to run
+    required: false
+    default: "0.2.0"
 runs:
-  using: node20
-  main: dist/action.js
+  using: composite
+  steps:
+    - name: Run Code Verifier
+      shell: bash
+      env:
+        INPUT_TARGETS: ${{ inputs.targets }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_ARGUMENTS: ${{ inputs.arguments }}
+        INPUT_VERSION: ${{ inputs.version }}
+      run: |
+        IFS=$',\n' read -ra TARGET_LIST <<< "$INPUT_TARGETS"
+        CLEAN_TARGETS=()
+        for t in "${TARGET_LIST[@]}"; do
+          t="${t#"${t%%[![:space:]]*}"}"
+          t="${t%"${t##*[![:space:]]}"}"
+          [[ -n "$t" ]] && CLEAN_TARGETS+=("$t")
+        done
+        if [[ ${#CLEAN_TARGETS[@]} -eq 0 ]]; then
+          CLEAN_TARGETS=(".")
+        fi
+        EXTRA_ARGS=()
+        if [[ -n "$INPUT_ARGUMENTS" ]]; then
+          read -ra EXTRA_ARGS <<< "$INPUT_ARGUMENTS"
+        fi
+        npx --yes "code-verifier@${INPUT_VERSION}" \
+          "${CLEAN_TARGETS[@]}" \
+          "--format=${INPUT_FORMAT}" \
+          "--fail-on=${INPUT_FAIL_ON}" \
+          "${EXTRA_ARGS[@]}"
 branding:
   icon: shield
   color: blue

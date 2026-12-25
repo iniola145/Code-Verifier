@@ -814,6 +814,78 @@ const METADATA: Record<string, MetadataFields> = {
     requirements: ["AST"],
     frameworks: ["REACT", "WEB", "REACT_NATIVE", "EXPO"],
   },
+  "NG-MEM-001": {
+    confidence: "HIGH",
+    requirements: ["AST"],
+    frameworks: ["ANGULAR"],
+    documentationUrl: "https://angular.dev/ecosystem/rxjs-interop/take-until-destroyed",
+  },
+  "NG-RX-001": {
+    confidence: "HIGH",
+    requirements: ["AST"],
+    frameworks: ["ANGULAR"],
+    documentationUrl: "https://rxjs.dev/api/operators/switchMap",
+  },
+  "NG-SEC-001": {
+    confidence: "HIGH",
+    requirements: ["AST"],
+    frameworks: ["ANGULAR"],
+    documentationUrl: "https://angular.dev/best-practices/security#preventing-cross-site-scripting-xss",
+  },
+  "NG-SIG-001": {
+    confidence: "HIGH",
+    requirements: ["AST"],
+    frameworks: ["ANGULAR"],
+    documentationUrl: "https://angular.dev/errors/NG0600",
+  },
+  "NG-SIG-002": {
+    confidence: "HIGH",
+    requirements: ["AST"],
+    frameworks: ["ANGULAR"],
+    documentationUrl: "https://angular.dev/guide/components/inputs",
+  },
+  "NG-LIFE-001": {
+    confidence: "HIGH",
+    requirements: ["AST"],
+    frameworks: ["ANGULAR"],
+    documentationUrl: "https://angular.dev/guide/components/lifecycle",
+  },
+  "NG-PERF-001": {
+    confidence: "MEDIUM",
+    requirements: ["AST"],
+    frameworks: ["ANGULAR"],
+    documentationUrl: "https://angular.dev/guide/ssr",
+  },
+  "NG-TPL-001": {
+    confidence: "HIGH",
+    requirements: ["AST"],
+    frameworks: ["ANGULAR"],
+    documentationUrl: "https://angular.dev/guide/templates/control-flow#why-is-track-in-for-blocks-important",
+  },
+  "NG-TPL-002": {
+    confidence: "MEDIUM",
+    requirements: ["AST"],
+    frameworks: ["ANGULAR"],
+    documentationUrl: "https://angular.dev/best-practices/runtime-performance",
+  },
+  "NG-TPL-003": {
+    confidence: "HIGH",
+    requirements: ["AST"],
+    frameworks: ["ANGULAR"],
+    documentationUrl: "https://angular.dev/best-practices/security#preventing-cross-site-scripting-xss",
+  },
+  "NG-TPL-004": {
+    confidence: "HIGH",
+    requirements: ["AST"],
+    frameworks: ["ANGULAR"],
+    documentationUrl: "https://owasp.org/www-community/attacks/Reverse_Tabnabbing",
+  },
+  "NG-TPL-005": {
+    confidence: "HIGH",
+    requirements: ["AST"],
+    frameworks: ["ANGULAR"],
+    documentationUrl: "https://angular.dev/guide/components",
+  },
 };
 
 function metadataFor(rule: VerificationRule): RuleMetadata {
