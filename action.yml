@@ -33,7 +33,7 @@ runs:
         INPUT_ARGUMENTS: ${{ inputs.arguments }}
         INPUT_VERSION: ${{ inputs.version }}
       run: |
-        IFS=$',\n' read -ra TARGET_LIST <<< "$INPUT_TARGETS"
+        IFS=$',\n' read -r -d '' -a TARGET_LIST <<< "$INPUT_TARGETS" || true
         CLEAN_TARGETS=()
         for t in "${TARGET_LIST[@]}"; do
           t="${t#"${t%%[![:space:]]*}"}"
